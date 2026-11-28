@@ -24,6 +24,7 @@ export class RateLimitedTelemetryScheduler {
 
   private timer: NodeJS.Timeout | null = null;
   private stopped = true;
+  private paused = false;
   private inFlight: Promise<void> | null = null;
   private lastTickStartedAt = 0;
   private tickTimestamps: number[] = [];
@@ -41,14 +42,41 @@ export class RateLimitedTelemetryScheduler {
     this.onError = options.onError;
   }
 
-  public start(): void {
+  public start(options?: { paused?: boolean }): void {
     if (!this.stopped) return;
     this.stopped = false;
-    this.scheduleNext(false);
+    this.paused = Boolean(options?.paused);
+    if (!this.paused) {
+      this.scheduleNext(false);
+    }
+  }
+
+  public pause(): void {
+    if (this.stopped || this.paused) return;
+    this.paused = true;
+    this.clearTimer();
+  }
+
+  public resume(triggerImmediate = false): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const wasPaused = this.paused;
+    this.paused = false;
+    if (triggerImmediate) {
+      return this.triggerNow({ allowTargetSwitchBurst: true });
+    }
+    if (wasPaused && !this.inFlight) {
+      this.scheduleNext(false);
+    }
+    return Promise.resolve();
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
   }
 
   public stop(): void {
     this.stopped = true;
+    this.paused = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -67,15 +95,16 @@ export class RateLimitedTelemetryScheduler {
       1,
       next.maxTicksPerMinute ?? Math.floor(60_000 / this.minIntervalMs)
     );
-    if (!this.stopped && !this.inFlight) {
+    if (!this.stopped && !this.paused && !this.inFlight) {
       this.scheduleNext(false);
     }
   }
 
   /**
    * Requests an out-of-band tick subject to rate limiting and serialization.
-   * When `allowTargetSwitchBurst` is true, permits a faster probe (1s burst floor)
-   * after the user explicitly changes the monitored target host/port/mode.
+   * Works even when background polling is paused so explicit API requests can
+   * probe targets on demand. When `allowTargetSwitchBurst` is true, permits a
+   * faster probe (1s burst floor) after target changes or client reconnects.
    */
   public triggerNow(options?: { allowTargetSwitchBurst?: boolean }): Promise<void> {
     if (this.stopped) return Promise.resolve();
@@ -137,7 +166,7 @@ export class RateLimitedTelemetryScheduler {
   }
 
   private scheduleNext(immediateRequested: boolean, allowBurst = false): void {
-    if (this.stopped || this.inFlight) return;
+    if (this.stopped || (this.paused && !immediateRequested) || this.inFlight) return;
     this.clearTimer();
 
     const delayMs = this.computeNextDelayMs(immediateRequested, allowBurst);
@@ -172,7 +201,9 @@ export class RateLimitedTelemetryScheduler {
           const hasQueuedTrigger = this.triggerWaiters.length > 0;
           const allowBurst = this.pendingImmediateBypass;
           this.pendingImmediateBypass = false;
-          this.scheduleNext(hasQueuedTrigger, allowBurst);
+          if (!this.paused || hasQueuedTrigger) {
+            this.scheduleNext(hasQueuedTrigger, allowBurst);
+          }
         } else {
           this.resolveTriggerWaiters();
         }

@@ -62,16 +62,66 @@ async function bootstrap() {
     isAlive?: boolean;
   }
 
+  const hasActiveClients = (excluding?: WebSocket): boolean => {
+    for (const client of wss.clients) {
+      if (
+        client !== excluding &&
+        (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Rate-limited recursive scheduler pushing incremental telemetry deltas;
+  // pauses automatically when no dashboard clients are connected.
+  const telemetryScheduler = new RateLimitedTelemetryScheduler({
+    intervalMs: engine.getProbeIntervalMs(),
+    minIntervalMs: engine.getMode() === 'external' ? 5_000 : 1_000,
+    onTick: async () => {
+      const tick = await engine.tick();
+      if (wss.clients.size > 0) {
+        broadcast({
+          type: 'telemetry:tick',
+          payload: tick.tickDelta,
+        });
+        if (tick.newEvent) {
+          broadcast({ type: 'event:new', payload: tick.newEvent });
+        }
+        if (tick.newLog) {
+          broadcast({ type: 'log:new', payload: tick.newLog });
+        }
+      }
+    },
+    onError: (err) => {
+      console.error('Telemetry tick error:', err);
+    },
+  });
+
+  telemetryScheduler.start({ paused: true });
+
   wss.on('connection', (ws: HeartbeatSocket) => {
+    const wasIdle = !hasActiveClients(ws);
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;
     });
+    ws.on('close', () => {
+      if (!hasActiveClients(ws)) {
+        telemetryScheduler.pause();
+      }
+    });
+
     const initPayload: WsServerMessage = {
       type: 'state:init',
       payload: engine.getState(),
     };
     ws.send(JSON.stringify(initPayload));
+
+    if (wasIdle) {
+      void telemetryScheduler.resume(true);
+    }
   });
 
   // Reap stale/half-open WebSocket connections via recursive 30s timeout
@@ -92,6 +142,9 @@ async function bootstrap() {
         if (sock.readyState === WebSocket.OPEN) {
           sock.ping();
         }
+      }
+      if (!hasActiveClients()) {
+        telemetryScheduler.pause();
       }
       scheduleHeartbeat();
     }, 30_000);
@@ -120,32 +173,6 @@ async function bootstrap() {
       }
     })
     .catch(() => undefined);
-
-  // Rate-limited recursive scheduler pushing incremental telemetry deltas
-  const telemetryScheduler = new RateLimitedTelemetryScheduler({
-    intervalMs: engine.getProbeIntervalMs(),
-    minIntervalMs: engine.getMode() === 'external' ? 5_000 : 1_000,
-    onTick: async () => {
-      const tick = await engine.tick();
-      if (wss.clients.size > 0) {
-        broadcast({
-          type: 'telemetry:tick',
-          payload: tick.tickDelta,
-        });
-        if (tick.newEvent) {
-          broadcast({ type: 'event:new', payload: tick.newEvent });
-        }
-        if (tick.newLog) {
-          broadcast({ type: 'log:new', payload: tick.newLog });
-        }
-      }
-    },
-    onError: (err) => {
-      console.error('Telemetry tick error:', err);
-    },
-  });
-
-  telemetryScheduler.start();
 
   // Health & full snapshot
   app.get('/api/health', (_req, res) => {
