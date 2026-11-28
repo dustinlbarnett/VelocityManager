@@ -14,6 +14,7 @@ import {
 } from './server/hangarService.ts';
 import { checkVelocityVersion } from './server/velocityUpdateService.ts';
 import { VelocityTelemetryEngine } from './server/velocityEngine.ts';
+import { RateLimitedTelemetryScheduler } from './server/telemetryScheduler.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -22,8 +23,11 @@ async function bootstrap() {
   app.use(express.json({ limit: '1mb' }));
 
   const initialPlugins = await seedDefaultPluginsIfEmpty();
-  let broadcastStateInit: () => void = () => undefined;
-  const engine = new VelocityTelemetryEngine(initialPlugins, () => broadcastStateInit());
+  let broadcast: (message: WsServerMessage) => void = () => undefined;
+
+  const engine = new VelocityTelemetryEngine(initialPlugins, (statusPayload) => {
+    broadcast({ type: 'proxy:status', payload: statusPayload });
+  });
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
@@ -37,7 +41,7 @@ async function bootstrap() {
     }
   });
 
-  function broadcast(message: WsServerMessage): void {
+  broadcast = (message: WsServerMessage): void => {
     if (wss.clients.size === 0) return;
     let raw: string | null = null;
     for (const client of wss.clients) {
@@ -46,12 +50,13 @@ async function bootstrap() {
         client.send(raw);
       }
     }
-  }
-
-  broadcastStateInit = () => {
-    if (wss.clients.size === 0) return;
-    broadcast({ type: 'state:init', payload: engine.getState() });
   };
+
+  function broadcastAll(messages: WsServerMessage[]): void {
+    for (const message of messages) {
+      broadcast(message);
+    }
+  }
 
   interface HeartbeatSocket extends WebSocket {
     isAlive?: boolean;
@@ -69,79 +74,78 @@ async function bootstrap() {
     ws.send(JSON.stringify(initPayload));
   });
 
-  // Reap stale/half-open WebSocket connections every 30s
-  const heartbeatTimer = setInterval(() => {
-    for (const client of wss.clients) {
-      const sock = client as HeartbeatSocket;
-      if (sock.isAlive === false) {
-        sock.terminate();
-        continue;
+  // Reap stale/half-open WebSocket connections via recursive 30s timeout
+  let heartbeatTimer: NodeJS.Timeout | null = null;
+  let heartbeatStopped = false;
+  const scheduleHeartbeat = () => {
+    if (heartbeatStopped) return;
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = null;
+      if (heartbeatStopped) return;
+      for (const client of wss.clients) {
+        const sock = client as HeartbeatSocket;
+        if (sock.isAlive === false) {
+          sock.terminate();
+          continue;
+        }
+        sock.isAlive = false;
+        if (sock.readyState === WebSocket.OPEN) {
+          sock.ping();
+        }
       }
-      sock.isAlive = false;
-      if (sock.readyState === WebSocket.OPEN) {
-        sock.ping();
-      }
-    }
-  }, 30_000);
+      scheduleHeartbeat();
+    }, 30_000);
+  };
+  scheduleHeartbeat();
 
   wss.on('close', () => {
-    clearInterval(heartbeatTimer);
+    heartbeatStopped = true;
+    if (heartbeatTimer) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
+    }
   });
 
-  // Run initial background check against PaperMC Fill v3 and Hangar API and push to connected clients
+  // Run initial background check against PaperMC Fill v3 and Hangar API and push incremental deltas
   Promise.all([
     checkVelocityVersion(engine.getCurrentVersion()),
     checkAllPluginUpdates().catch(() => initialPlugins),
   ])
     .then(([velStatus, updatedPlugins]) => {
       engine.setVelocityUpdate(velStatus);
-      engine.setPlugins(updatedPlugins);
+      const pluginsDelta = engine.setPlugins(updatedPlugins);
       broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
-      broadcast({ type: 'plugins:updated', payload: updatedPlugins });
+      if (pluginsDelta) {
+        broadcast({ type: 'plugins:delta', payload: pluginsDelta });
+      }
     })
     .catch(() => undefined);
 
-  // Authoritative telemetry loop pushing instant WebSocket updates
-  let tickTimer: NodeJS.Timeout | null = null;
-  let tickInFlight = false;
-
-  const scheduleTelemetryLoop = () => {
-    if (tickTimer) clearInterval(tickTimer);
-    tickTimer = setInterval(async () => {
-      if (tickInFlight) return;
-      tickInFlight = true;
-      try {
-        const tick = await engine.tick();
-        if (wss.clients.size > 0) {
-          broadcast({
-            type: 'telemetry:tick',
-            payload: {
-              status: tick.status,
-              uptimeSeconds: tick.uptimeSeconds,
-              lastProbeError: tick.lastProbeError,
-              metrics: tick.metrics,
-              latencyPoint: tick.latencyPoint,
-              backends: tick.backends,
-              players: tick.players,
-            },
-          });
-          if (tick.newEvent) {
-            broadcast({ type: 'event:new', payload: tick.newEvent });
-            const latestLog = engine.getLatestLog();
-            if (latestLog) {
-              broadcast({ type: 'log:new', payload: latestLog });
-            }
-          }
+  // Rate-limited recursive scheduler pushing incremental telemetry deltas
+  const telemetryScheduler = new RateLimitedTelemetryScheduler({
+    intervalMs: engine.getProbeIntervalMs(),
+    minIntervalMs: engine.getMode() === 'external' ? 5_000 : 1_000,
+    onTick: async () => {
+      const tick = await engine.tick();
+      if (wss.clients.size > 0) {
+        broadcast({
+          type: 'telemetry:tick',
+          payload: tick.tickDelta,
+        });
+        if (tick.newEvent) {
+          broadcast({ type: 'event:new', payload: tick.newEvent });
         }
-      } catch (err) {
-        console.error('Telemetry tick error:', err);
-      } finally {
-        tickInFlight = false;
+        if (tick.newLog) {
+          broadcast({ type: 'log:new', payload: tick.newLog });
+        }
       }
-    }, engine.getProbeIntervalMs());
-  };
+    },
+    onError: (err) => {
+      console.error('Telemetry tick error:', err);
+    },
+  });
 
-  scheduleTelemetryLoop();
+  telemetryScheduler.start();
 
   // Health & full snapshot
   app.get('/api/health', (_req, res) => {
@@ -159,11 +163,9 @@ async function bootstrap() {
       res.status(400).json({ error: 'Invalid proxy action' });
       return;
     }
-    const event = engine.performProxyAction(action);
-    const snapshot = engine.getState();
-    broadcast({ type: 'event:new', payload: event });
-    broadcast({ type: 'state:init', payload: snapshot });
-    res.json({ ok: true, state: snapshot });
+    const { messages } = engine.performProxyAction(action);
+    broadcastAll(messages);
+    res.json({ ok: true, state: engine.getState() });
   });
 
   app.post('/api/proxy/upgrade', async (_req, res) => {
@@ -177,11 +179,9 @@ async function bootstrap() {
         res.status(502).json({ error: latest.error || 'Could not resolve latest Velocity release from PaperMC' });
         return;
       }
-      const evt = engine.applyVelocityUpgrade(latest.latestVersion);
-      const snapshot = engine.getState();
-      broadcast({ type: 'event:new', payload: evt });
-      broadcast({ type: 'state:init', payload: snapshot });
-      res.json({ ok: true, state: snapshot });
+      const { messages } = engine.applyVelocityUpgrade(latest.latestVersion);
+      broadcastAll(messages);
+      res.json({ ok: true, state: engine.getState() });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Proxy upgrade failed',
@@ -197,7 +197,7 @@ async function bootstrap() {
         checkAllPluginUpdates(),
       ]);
       engine.setVelocityUpdate(velStatus);
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
 
       const outdatedPlugins = allPlugins.filter((p) => p.updateAvailable).length;
       const summary = `${velStatus.outdated ? 'Velocity update available' : 'Velocity up to date'} · ${outdatedPlugins} plugin update${outdatedPlugins === 1 ? '' : 's'} available`;
@@ -208,7 +208,7 @@ async function bootstrap() {
       );
 
       broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -223,23 +223,21 @@ async function bootstrap() {
 
   app.put('/api/proxy/config', async (req, res) => {
     try {
+      const prevState = engine.getState().config;
       const updated = await engine.updateConfig(req.body || {});
-      scheduleTelemetryLoop();
-      broadcast({ type: 'config:updated', payload: updated });
-      // Trigger an immediate tick so external probes update right away
-      const tick = await engine.tick();
-      broadcast({
-        type: 'telemetry:tick',
-        payload: {
-          status: tick.status,
-          uptimeSeconds: tick.uptimeSeconds,
-          lastProbeError: tick.lastProbeError,
-          metrics: tick.metrics,
-          latencyPoint: tick.latencyPoint,
-          backends: tick.backends,
-          players: tick.players,
-        },
+      const targetChanged =
+        prevState.mode !== updated.mode ||
+        prevState.host !== updated.host ||
+        prevState.port !== updated.port;
+
+      telemetryScheduler.configure({
+        intervalMs: updated.probeIntervalMs,
+        minIntervalMs: updated.mode === 'external' ? 5_000 : 1_000,
       });
+
+      broadcast({ type: 'config:updated', payload: updated });
+      // Trigger serialized rate-limited tick through the scheduler so no concurrent probes occur
+      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: targetChanged });
       res.json({ ok: true, config: updated, state: engine.getState() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid proxy config' });
@@ -249,14 +247,14 @@ async function bootstrap() {
   // Backend servers management
   app.post('/api/backends', async (req, res) => {
     try {
-      const node = await engine.addBackendServer({
+      const { node, messages } = await engine.addBackendServer({
         name: String(req.body?.name || ''),
         host: String(req.body?.host || ''),
         port: Number(req.body?.port || 25565),
         maxPlayers: Number(req.body?.maxPlayers || 100),
         isExternalProbe: Boolean(req.body?.isExternalProbe),
       });
-      broadcast({ type: 'state:init', payload: engine.getState() });
+      broadcastAll(messages);
       res.status(201).json({ ok: true, node });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add backend node' });
@@ -265,8 +263,8 @@ async function bootstrap() {
 
   app.post('/api/backends/:id/ping', async (req, res) => {
     try {
-      const node = await engine.pingBackendServer(req.params.id);
-      broadcast({ type: 'state:init', payload: engine.getState() });
+      const { node, messages } = await engine.pingBackendServer(req.params.id);
+      broadcastAll(messages);
       res.json({ ok: true, node });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Backend node not found' });
@@ -275,8 +273,8 @@ async function bootstrap() {
 
   app.delete('/api/backends/:id', (req, res) => {
     try {
-      engine.removeBackendServer(req.params.id);
-      broadcast({ type: 'state:init', payload: engine.getState() });
+      const { messages } = engine.removeBackendServer(req.params.id);
+      broadcastAll(messages);
       res.json({ ok: true });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Backend node not found' });
@@ -286,8 +284,11 @@ async function bootstrap() {
   // Player session actions
   app.post('/api/players/:uuid/transfer', (req, res) => {
     try {
-      const player = engine.transferPlayer(req.params.uuid, String(req.body?.server || ''));
-      broadcast({ type: 'state:init', payload: engine.getState() });
+      const { player, messages } = engine.transferPlayer(
+        req.params.uuid,
+        String(req.body?.server || '')
+      );
+      broadcastAll(messages);
       res.json({ ok: true, player });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Transfer failed' });
@@ -296,8 +297,8 @@ async function bootstrap() {
 
   app.post('/api/players/:uuid/kick', (req, res) => {
     try {
-      const username = engine.kickPlayer(req.params.uuid);
-      broadcast({ type: 'state:init', payload: engine.getState() });
+      const { username, messages } = engine.kickPlayer(req.params.uuid);
+      broadcastAll(messages);
       res.json({ ok: true, username });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Player not found' });
@@ -309,17 +310,7 @@ async function bootstrap() {
     try {
       const command = String(req.body?.command || '');
       const result = await engine.executeCommand(command);
-      if (result.clearRequested) {
-        broadcast({ type: 'logs:cleared' });
-        broadcast({ type: 'state:init', payload: engine.getState() });
-      } else {
-        for (const entry of result.outputLogs) {
-          broadcast({ type: 'log:new', payload: entry });
-        }
-        if (result.stateChanged) {
-          broadcast({ type: 'state:init', payload: engine.getState() });
-        }
-      }
+      broadcastAll(result.incrementalMessages);
       res.json({ ok: true, logs: result.outputLogs });
     } catch (err) {
       res.status(400).json({
@@ -329,9 +320,8 @@ async function bootstrap() {
   });
 
   app.post('/api/console/clear', (_req, res) => {
-    engine.clearLogs();
-    broadcast({ type: 'logs:cleared' });
-    broadcast({ type: 'state:init', payload: engine.getState() });
+    const initialLog = engine.clearLogs();
+    broadcast({ type: 'logs:cleared', payload: { initialLog } });
     res.json({ ok: true });
   });
 
@@ -370,13 +360,13 @@ async function bootstrap() {
       const slug = String(req.body?.slug || '');
       const version = req.body?.version ? String(req.body.version) : undefined;
       const { plugin, allPlugins } = await installHangarPlugin(slug, version);
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
       const evt = engine.addEvent(
         'plugin',
         'success',
         `Installed ${plugin.name} v${plugin.installedVersion} from Hangar (${plugin.fileName})`
       );
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -392,13 +382,13 @@ async function bootstrap() {
     try {
       const enabled = Boolean(req.body?.enabled);
       const { plugin, allPlugins } = await togglePluginEnabled(req.params.slug, enabled);
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
       const evt = engine.addEvent(
         'plugin',
         'info',
         `${enabled ? 'Enabled' : 'Disabled'} plugin ${plugin.name} (${plugin.fileName}${enabled ? '' : '.disabled'})`
       );
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -413,13 +403,13 @@ async function bootstrap() {
   app.post('/api/plugins/:slug/update', async (req, res) => {
     try {
       const { plugin, allPlugins } = await installHangarPlugin(req.params.slug);
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
       const evt = engine.addEvent(
         'plugin',
         'success',
         `Updated ${plugin.name} to v${plugin.installedVersion} from Hangar`
       );
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -434,14 +424,14 @@ async function bootstrap() {
   app.post('/api/plugins/check-updates', async (_req, res) => {
     try {
       const allPlugins = await checkAllPluginUpdates();
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
       const outdated = allPlugins.filter((p) => p.updateAvailable).length;
       const evt = engine.addEvent(
         'plugin',
         outdated > 0 ? 'warning' : 'info',
         `Checked Hangar for updates across ${allPlugins.length} plugins (${outdated} update${outdated === 1 ? '' : 's'} available)`
       );
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -456,9 +446,9 @@ async function bootstrap() {
   app.delete('/api/plugins/:slug', async (req, res) => {
     try {
       const allPlugins = await uninstallPlugin(req.params.slug);
-      engine.setPlugins(allPlugins);
+      const pluginsDelta = engine.setPlugins(allPlugins);
       const evt = engine.addEvent('plugin', 'warning', `Uninstalled plugin ${req.params.slug}`);
-      broadcast({ type: 'plugins:updated', payload: allPlugins });
+      if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
@@ -496,11 +486,12 @@ async function bootstrap() {
   });
 
   const shutdown = () => {
-    if (tickTimer) {
-      clearInterval(tickTimer);
-      tickTimer = null;
+    telemetryScheduler.stop();
+    heartbeatStopped = true;
+    if (heartbeatTimer) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
     }
-    clearInterval(heartbeatTimer);
     engine.dispose();
     for (const client of wss.clients) {
       client.close(1001, 'Server shutting down');

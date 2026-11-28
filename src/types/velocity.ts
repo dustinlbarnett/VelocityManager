@@ -161,23 +161,52 @@ export interface VelocityUpdateStatus {
   error: string | null;
 }
 
+export interface BackendsDelta {
+  added?: BackendServer[];
+  updated?: Array<Partial<BackendServer> & { id: string }>;
+  removed?: string[];
+}
+
+export interface PlayersDelta {
+  added?: ConnectedPlayer[];
+  updated?: Array<Partial<ConnectedPlayer> & { uuid: string }>;
+  removed?: string[];
+}
+
+export interface PluginsDelta {
+  upserted?: InstalledPlugin[];
+  removed?: string[];
+}
+
+export interface ProxyStatusPayload {
+  status: ProxyStatus;
+  startedAt?: number;
+  uptimeSeconds?: number;
+  lastProbeError?: string | null;
+  metrics?: Partial<ProxyMetrics>;
+  configPatch?: Partial<ProxyConfig>;
+}
+
+export interface TelemetryTickDelta {
+  status?: ProxyStatus;
+  uptimeSeconds?: number;
+  lastProbeError?: string | null;
+  metrics?: Partial<ProxyMetrics>;
+  latencyPoint: LatencyPoint;
+  backends?: BackendsDelta;
+  players?: PlayersDelta;
+  configPatch?: Partial<ProxyConfig>;
+}
+
 export type WsServerMessage =
   | { type: 'state:init'; payload: VelocityDashboardState }
-  | {
-      type: 'telemetry:tick';
-      payload: {
-        status: ProxyStatus;
-        uptimeSeconds: number;
-        lastProbeError: string | null;
-        metrics: ProxyMetrics;
-        latencyPoint: LatencyPoint;
-        backends: BackendServer[];
-        players?: ConnectedPlayer[];
-      };
-    }
+  | { type: 'telemetry:tick'; payload: TelemetryTickDelta }
+  | { type: 'proxy:status'; payload: ProxyStatusPayload }
+  | { type: 'backends:delta'; payload: BackendsDelta }
+  | { type: 'players:delta'; payload: PlayersDelta }
+  | { type: 'plugins:delta'; payload: PluginsDelta }
   | { type: 'config:updated'; payload: ProxyConfig }
-  | { type: 'plugins:updated'; payload: InstalledPlugin[] }
   | { type: 'event:new'; payload: ServerEvent }
   | { type: 'log:new'; payload: ConsoleLogEntry }
-  | { type: 'logs:cleared' }
+  | { type: 'logs:cleared'; payload?: { initialLog?: ConsoleLogEntry } }
   | { type: 'velocityUpdate:updated'; payload: VelocityUpdateStatus };

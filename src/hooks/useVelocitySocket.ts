@@ -1,13 +1,98 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BackendServer,
+  BackendsDelta,
+  ConnectedPlayer,
   InstalledPlugin,
+  PlayersDelta,
+  PluginsDelta,
   ProxyConfig,
   VelocityDashboardState,
   WsServerMessage,
 } from '../types/velocity';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting';
+
+function applyBackendsDelta(current: BackendServer[], delta: BackendsDelta): BackendServer[] {
+  const removedSet = new Set(delta.removed ?? []);
+  const updatesMap = new Map((delta.updated ?? []).map((u) => [u.id, u]));
+
+  const next = current
+    .filter((b) => !removedSet.has(b.id))
+    .map((b) => {
+      const patch = updatesMap.get(b.id);
+      return patch ? { ...b, ...patch } : b;
+    });
+
+  if (delta.added && delta.added.length > 0) {
+    const existingIds = new Set(next.map((b) => b.id));
+    for (const node of delta.added) {
+      if (!existingIds.has(node.id)) {
+        next.push(node);
+        existingIds.add(node.id);
+      }
+    }
+  }
+
+  return next;
+}
+
+function applyPlayersDelta(current: ConnectedPlayer[], delta: PlayersDelta): ConnectedPlayer[] {
+  const removedSet = new Set(delta.removed ?? []);
+  const updatesMap = new Map((delta.updated ?? []).map((u) => [u.uuid, u]));
+
+  const next = current
+    .filter((p) => !removedSet.has(p.uuid))
+    .map((p) => {
+      const patch = updatesMap.get(p.uuid);
+      return patch ? { ...p, ...patch } : p;
+    });
+
+  let orderChanged = removedSet.size > 0;
+  if (delta.added && delta.added.length > 0) {
+    const existingUuids = new Set(next.map((p) => p.uuid));
+    for (const player of delta.added) {
+      if (!existingUuids.has(player.uuid)) {
+        next.push(player);
+        existingUuids.add(player.uuid);
+        orderChanged = true;
+      }
+    }
+  }
+
+  if (orderChanged) {
+    next.sort((a, b) => a.username.localeCompare(b.username, undefined, { sensitivity: 'base' }));
+  }
+
+  return next;
+}
+
+function applyPluginsDelta(current: InstalledPlugin[], delta: PluginsDelta): InstalledPlugin[] {
+  const removedSet = new Set((delta.removed ?? []).map((s) => s.toLowerCase()));
+  const upsertMap = new Map(
+    (delta.upserted ?? []).map((p) => [p.slug.toLowerCase(), p])
+  );
+
+  const next: InstalledPlugin[] = [];
+  const seen = new Set<string>();
+
+  for (const plugin of current) {
+    const key = plugin.slug.toLowerCase();
+    if (removedSet.has(key)) continue;
+    const replacement = upsertMap.get(key);
+    next.push(replacement ?? plugin);
+    seen.add(key);
+  }
+
+  for (const [key, plugin] of upsertMap) {
+    if (!seen.has(key) && !removedSet.has(key)) {
+      next.push(plugin);
+      seen.add(key);
+    }
+  }
+
+  return next;
+}
 
 export function useVelocitySocket() {
   const [state, setState] = useState<VelocityDashboardState | null>(null);
@@ -66,22 +151,50 @@ export function useVelocitySocket() {
         } else if (msg.type === 'telemetry:tick') {
           setState((prev) => {
             if (!prev) return prev;
-            const nextHistory = [...prev.latencyHistory, msg.payload.latencyPoint].slice(-60);
+            const d = msg.payload;
+            const nextHistory = [...prev.latencyHistory, d.latencyPoint].slice(-60);
             return {
               ...prev,
-              status: msg.payload.status,
-              uptimeSeconds: msg.payload.uptimeSeconds,
-              lastProbeError: msg.payload.lastProbeError,
-              metrics: msg.payload.metrics,
+              status: d.status ?? prev.status,
+              uptimeSeconds: d.uptimeSeconds ?? prev.uptimeSeconds,
+              lastProbeError:
+                d.lastProbeError !== undefined ? d.lastProbeError : prev.lastProbeError,
+              metrics: d.metrics ? { ...prev.metrics, ...d.metrics } : prev.metrics,
               latencyHistory: nextHistory,
-              backends: msg.payload.backends,
-              players: msg.payload.players ?? prev.players,
+              backends: d.backends ? applyBackendsDelta(prev.backends, d.backends) : prev.backends,
+              players: d.players ? applyPlayersDelta(prev.players, d.players) : prev.players,
+              config: d.configPatch ? { ...prev.config, ...d.configPatch } : prev.config,
             };
           });
+        } else if (msg.type === 'proxy:status') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const p = msg.payload;
+            return {
+              ...prev,
+              status: p.status,
+              startedAt: p.startedAt ?? prev.startedAt,
+              uptimeSeconds: p.uptimeSeconds ?? prev.uptimeSeconds,
+              lastProbeError:
+                p.lastProbeError !== undefined ? p.lastProbeError : prev.lastProbeError,
+              metrics: p.metrics ? { ...prev.metrics, ...p.metrics } : prev.metrics,
+              config: p.configPatch ? { ...prev.config, ...p.configPatch } : prev.config,
+            };
+          });
+        } else if (msg.type === 'backends:delta') {
+          setState((prev) =>
+            prev ? { ...prev, backends: applyBackendsDelta(prev.backends, msg.payload) } : prev
+          );
+        } else if (msg.type === 'players:delta') {
+          setState((prev) =>
+            prev ? { ...prev, players: applyPlayersDelta(prev.players, msg.payload) } : prev
+          );
+        } else if (msg.type === 'plugins:delta') {
+          setState((prev) =>
+            prev ? { ...prev, plugins: applyPluginsDelta(prev.plugins, msg.payload) } : prev
+          );
         } else if (msg.type === 'config:updated') {
           setState((prev) => (prev ? { ...prev, config: msg.payload } : prev));
-        } else if (msg.type === 'plugins:updated') {
-          setState((prev) => (prev ? { ...prev, plugins: msg.payload } : prev));
         } else if (msg.type === 'event:new') {
           setState((prev) => {
             if (!prev) return prev;
@@ -101,7 +214,14 @@ export function useVelocitySocket() {
             };
           });
         } else if (msg.type === 'logs:cleared') {
-          setState((prev) => (prev ? { ...prev, logs: [] } : prev));
+          setState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  logs: msg.payload?.initialLog ? [msg.payload.initialLog] : [],
+                }
+              : prev
+          );
         } else if (msg.type === 'velocityUpdate:updated') {
           setState((prev) => (prev ? { ...prev, velocityUpdate: msg.payload } : prev));
         }
