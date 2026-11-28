@@ -1,0 +1,6 @@
+{
+  "name": "VelocityPulse — Proxy Telemetry & Hangar Manager",
+  "description": "Real-time Velocity Minecraft proxy operating status, WebSocket latency telemetry, player routing, and PaperMC Hangar plugin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

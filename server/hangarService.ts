@@ -1,0 +1,510 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type {
+  HangarProjectSummary,
+  HangarVersionInfo,
+  InstalledPlugin,
+} from '../src/types/velocity.ts';
+
+const HANGAR_API_BASE = 'https://hangar.papermc.io/api/v1';
+const ALLOWED_DOWNLOAD_HOSTS = new Set(['hangar.papermc.io', 'hangarcdn.papermc.io']);
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const PLUGINS_DIR = path.resolve(DATA_DIR, 'plugins');
+const MANIFEST_PATH = path.resolve(DATA_DIR, 'plugins-manifest.json');
+const MAX_PLUGIN_JAR_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+
+const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+
+function assertValidSlug(slug: string): string {
+  const trimmed = slug.trim();
+  if (!SAFE_SLUG_RE.test(trimmed)) {
+    throw new Error('Invalid Hangar project slug');
+  }
+  return trimmed;
+}
+
+function confinePluginPath(fileName: string): string {
+  const cleanName = path.basename(fileName).replace(/[^a-zA-Z0-9._+-]/g, '_');
+  if (!cleanName || cleanName === '.' || cleanName === '..') {
+    throw new Error('Invalid plugin filename');
+  }
+  const resolved = path.resolve(PLUGINS_DIR, cleanName);
+  if (!resolved.startsWith(PLUGINS_DIR + path.sep)) {
+    throw new Error('Plugin path escapes confined directory');
+  }
+  return resolved;
+}
+
+function validateDownloadUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
+    throw new Error(`Disallowed download host: ${parsed.hostname}`);
+  }
+  return parsed.toString();
+}
+
+async function ensureDirs(): Promise<void> {
+  await fs.mkdir(PLUGINS_DIR, { recursive: true });
+}
+
+async function readManifest(): Promise<InstalledPlugin[]> {
+  await ensureDirs();
+  try {
+    const raw = await fs.readFile(MANIFEST_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeManifest(plugins: InstalledPlugin[]): Promise<void> {
+  await ensureDirs();
+  await fs.writeFile(MANIFEST_PATH, JSON.stringify(plugins, null, 2), 'utf8');
+}
+
+export async function searchHangarProjects(params: {
+  q?: string;
+  sort?: string;
+  category?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ total: number; projects: HangarProjectSummary[] }> {
+  const url = new URL(`${HANGAR_API_BASE}/projects`);
+  url.searchParams.set('platform', 'VELOCITY');
+  url.searchParams.set('limit', String(Math.min(Math.max(params.limit ?? 18, 1), 50)));
+  url.searchParams.set('offset', String(Math.max(params.offset ?? 0, 0)));
+
+  const allowedSorts = new Set([
+    '-downloads',
+    '-stars',
+    '-updated',
+    '-recent_downloads',
+    '-views',
+    '-newest',
+  ]);
+  const sort = params.sort && allowedSorts.has(params.sort) ? params.sort : '-downloads';
+  url.searchParams.set('sort', sort);
+
+  if (params.q && params.q.trim()) {
+    url.searchParams.set('q', params.q.trim().slice(0, 100));
+  }
+  if (params.category && params.category !== 'all') {
+    url.searchParams.set('category', params.category.trim().slice(0, 40));
+  }
+
+  const res = await fetch(url.toString(), {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'VelocityManager-Dashboard/1.0',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Hangar API responded with HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    pagination?: { count?: number };
+    result?: Array<{
+      id: number;
+      name: string;
+      namespace?: { owner?: string; slug?: string };
+      category?: string;
+      description?: string;
+      stats?: { downloads?: number; recentDownloads?: number; stars?: number };
+      lastUpdated?: string;
+      avatarUrl?: string;
+      supportedPlatforms?: { VELOCITY?: string[] };
+      settings?: { tags?: string[] };
+    }>;
+  };
+
+  const projects: HangarProjectSummary[] = (data.result || []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    slug: item.namespace?.slug || item.name,
+    owner: item.namespace?.owner || 'Unknown',
+    category: item.category || 'misc',
+    description: item.description || 'No description provided.',
+    downloads: item.stats?.downloads ?? 0,
+    recentDownloads: item.stats?.recentDownloads ?? 0,
+    stars: item.stats?.stars ?? 0,
+    lastUpdated: item.lastUpdated || new Date().toISOString(),
+    avatarUrl: item.avatarUrl || null,
+    supportedVelocityVersions: item.supportedPlatforms?.VELOCITY || [],
+    tags: item.settings?.tags || [],
+  }));
+
+  return {
+    total: data.pagination?.count ?? projects.length,
+    projects,
+  };
+}
+
+export async function getHangarProjectDetails(slug: string): Promise<HangarProjectSummary> {
+  const safeSlug = assertValidSlug(slug);
+  const res = await fetch(`${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}`, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'VelocityManager-Dashboard/1.0',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Hangar project lookup failed (${res.status})`);
+  }
+
+  const item = (await res.json()) as {
+    id: number;
+    name: string;
+    namespace?: { owner?: string; slug?: string };
+    category?: string;
+    description?: string;
+    stats?: { downloads?: number; recentDownloads?: number; stars?: number };
+    lastUpdated?: string;
+    avatarUrl?: string;
+    supportedPlatforms?: { VELOCITY?: string[] };
+    settings?: { tags?: string[] };
+  };
+
+  return {
+    id: item.id,
+    name: item.name,
+    slug: item.namespace?.slug || safeSlug,
+    owner: item.namespace?.owner || 'Unknown',
+    category: item.category || 'misc',
+    description: item.description || 'No description provided.',
+    downloads: item.stats?.downloads ?? 0,
+    recentDownloads: item.stats?.recentDownloads ?? 0,
+    stars: item.stats?.stars ?? 0,
+    lastUpdated: item.lastUpdated || new Date().toISOString(),
+    avatarUrl: item.avatarUrl || null,
+    supportedVelocityVersions: item.supportedPlatforms?.VELOCITY || [],
+    tags: item.settings?.tags || [],
+  };
+}
+
+export async function getHangarProjectVersions(
+  slug: string,
+  limit = 12
+): Promise<HangarVersionInfo[]> {
+  const safeSlug = assertValidSlug(slug);
+  const url = `${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions?platform=VELOCITY&limit=${Math.min(
+    Math.max(limit, 1),
+    25
+  )}`;
+
+  const res = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'VelocityManager-Dashboard/1.0',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Failed to fetch versions from Hangar (${res.status})`);
+  }
+
+  const data = (await res.json()) as {
+    result?: Array<{
+      id: number;
+      name: string;
+      createdAt: string;
+      description?: string;
+      author?: string;
+      channel?: { name?: string; color?: string };
+      downloads?: {
+        VELOCITY?: {
+          fileInfo?: { name?: string; sizeBytes?: number; sha256Hash?: string };
+          downloadUrl?: string | null;
+          externalUrl?: string | null;
+        };
+      };
+      pluginDependencies?: {
+        VELOCITY?: Array<{ name: string; required?: boolean }>;
+      };
+    }>;
+  };
+
+  return (data.result || []).map((v) => {
+    const velDl = v.downloads?.VELOCITY;
+    return {
+      id: v.id,
+      name: v.name,
+      createdAt: v.createdAt,
+      description: v.description || '',
+      author: v.author || 'Unknown',
+      channelName: v.channel?.name || 'Release',
+      channelColor: v.channel?.color || '#10b981',
+      fileName: velDl?.fileInfo?.name || null,
+      sizeBytes: velDl?.fileInfo?.sizeBytes ?? null,
+      sha256Hash: velDl?.fileInfo?.sha256Hash || null,
+      downloadUrl: velDl?.downloadUrl || null,
+      externalUrl: velDl?.externalUrl || null,
+      dependencies: (v.pluginDependencies?.VELOCITY || []).map((d) => ({
+        name: d.name,
+        required: Boolean(d.required),
+      })),
+    };
+  });
+}
+
+export async function getInstalledPlugins(): Promise<InstalledPlugin[]> {
+  return readManifest();
+}
+
+export async function installHangarPlugin(
+  slug: string,
+  requestedVersion?: string
+): Promise<{ plugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
+  const safeSlug = assertValidSlug(slug);
+  const [details, versions] = await Promise.all([
+    getHangarProjectDetails(safeSlug),
+    getHangarProjectVersions(safeSlug, 15),
+  ]);
+
+  if (versions.length === 0) {
+    throw new Error(`No Velocity-compatible versions found on Hangar for ${safeSlug}`);
+  }
+
+  // Prefer requested version, otherwise latest Release channel, otherwise latest version with downloadUrl
+  const chosen =
+    (requestedVersion ? versions.find((v) => v.name === requestedVersion) : undefined) ||
+    versions.find((v) => v.channelName.toLowerCase() === 'release' && v.downloadUrl) ||
+    versions.find((v) => Boolean(v.downloadUrl)) ||
+    versions[0];
+
+  if (!chosen) {
+    throw new Error(`No installable Velocity release found for ${safeSlug}`);
+  }
+
+  const latestVersion =
+    versions.find((v) => v.channelName.toLowerCase() === 'release')?.name || versions[0].name;
+
+  const fallbackJarName = `${safeSlug}-${chosen.name.replace(/[^a-zA-Z0-9._-]/g, '_')}.jar`;
+  const rawFileName = chosen.fileName || fallbackJarName;
+  const targetPath = confinePluginPath(rawFileName);
+  let actualSizeBytes = chosen.sizeBytes ?? 0;
+  let actualSha256 = chosen.sha256Hash;
+
+  // Download the real JAR artifact from Hangar CDN when a direct downloadUrl exists
+  const downloadTarget =
+    chosen.downloadUrl ||
+    `${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions/${encodeURIComponent(
+      chosen.name
+    )}/VELOCITY/download`;
+
+  const validatedUrl = validateDownloadUrl(downloadTarget);
+  const dlRes = await fetch(validatedUrl, {
+    headers: { 'User-Agent': 'VelocityManager-Dashboard/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25000),
+  });
+
+  if (dlRes.ok) {
+    // Check final URL host after redirects
+    if (dlRes.url) {
+      validateDownloadUrl(dlRes.url);
+    }
+
+    const declaredLength = Number(dlRes.headers.get('content-length') || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_PLUGIN_JAR_BYTES) {
+      await dlRes.body?.cancel().catch(() => undefined);
+      throw new Error('Plugin artifact exceeds 50 MB safety limit');
+    }
+
+    await ensureDirs();
+    const tempPath = `${targetPath}.tmp-${crypto.randomUUID()}`;
+    const hasher = crypto.createHash('sha256');
+    let downloadedBytes = 0;
+
+    const handle = await fs.open(tempPath, 'w');
+    try {
+      if (dlRes.body) {
+        const reader = dlRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          downloadedBytes += value.byteLength;
+          if (downloadedBytes > MAX_PLUGIN_JAR_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('Plugin artifact exceeds 50 MB safety limit');
+          }
+          hasher.update(value);
+          await handle.write(value);
+        }
+      }
+      await handle.close();
+
+      actualSizeBytes = downloadedBytes;
+      actualSha256 = hasher.digest('hex');
+
+      if (chosen.sha256Hash && actualSha256 !== chosen.sha256Hash.toLowerCase()) {
+        throw new Error('SHA-256 verification failed for downloaded plugin JAR');
+      }
+
+      await fs.rename(tempPath, targetPath);
+    } catch (err) {
+      await handle.close().catch(() => undefined);
+      await fs.unlink(tempPath).catch(() => undefined);
+      throw err;
+    }
+  } else if (chosen.externalUrl) {
+    throw new Error(
+      `This version uses an external download link on Hangar (${chosen.externalUrl}) instead of a direct Hangar artifact.`
+    );
+  } else {
+    throw new Error(`Failed to download plugin JAR from Hangar (HTTP ${dlRes.status})`);
+  }
+
+  const current = await readManifest();
+  const existing = current.find((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
+
+  // Clean up old jar if replacing version
+  if (existing && existing.fileName !== path.basename(targetPath)) {
+    const oldPaths = [
+      confinePluginPath(existing.fileName),
+      confinePluginPath(`${existing.fileName}.disabled`),
+    ];
+    for (const p of oldPaths) {
+      await fs.unlink(p).catch(() => undefined);
+    }
+  }
+
+  const installedRecord: InstalledPlugin = {
+    slug: details.slug,
+    name: details.name,
+    owner: details.owner,
+    installedVersion: chosen.name,
+    latestVersion,
+    updateAvailable: chosen.name !== latestVersion,
+    channel: chosen.channelName,
+    fileName: path.basename(targetPath),
+    sizeBytes: actualSizeBytes,
+    sha256Hash: actualSha256,
+    enabled: existing ? existing.enabled : true,
+    category: details.category,
+    description: details.description,
+    avatarUrl: details.avatarUrl,
+    hangarUrl: `https://hangar.papermc.io/${encodeURIComponent(details.owner)}/${encodeURIComponent(
+      details.slug
+    )}`,
+    installedAt: Date.now(),
+    lastCheckedAt: Date.now(),
+  };
+
+  if (!installedRecord.enabled) {
+    await fs.rename(targetPath, confinePluginPath(`${installedRecord.fileName}.disabled`));
+  }
+
+  const nextList = [
+    installedRecord,
+    ...current.filter((p) => p.slug.toLowerCase() !== safeSlug.toLowerCase()),
+  ];
+  await writeManifest(nextList);
+
+  return { plugin: installedRecord, allPlugins: nextList };
+}
+
+export async function togglePluginEnabled(
+  slug: string,
+  enabled: boolean
+): Promise<{ plugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
+  const safeSlug = assertValidSlug(slug);
+  const current = await readManifest();
+  const index = current.findIndex((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
+  if (index === -1) {
+    throw new Error(`Plugin ${safeSlug} is not installed`);
+  }
+
+  const plugin = current[index];
+  const activePath = confinePluginPath(plugin.fileName);
+  const disabledPath = confinePluginPath(`${plugin.fileName}.disabled`);
+
+  if (enabled && !plugin.enabled) {
+    await fs.rename(disabledPath, activePath).catch(() => undefined);
+  } else if (!enabled && plugin.enabled) {
+    await fs.rename(activePath, disabledPath).catch(() => undefined);
+  }
+
+  const updated: InstalledPlugin = { ...plugin, enabled };
+  const nextList = [...current];
+  nextList[index] = updated;
+  await writeManifest(nextList);
+  return { plugin: updated, allPlugins: nextList };
+}
+
+export async function uninstallPlugin(slug: string): Promise<InstalledPlugin[]> {
+  const safeSlug = assertValidSlug(slug);
+  const current = await readManifest();
+  const target = current.find((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
+  if (!target) {
+    throw new Error(`Plugin ${safeSlug} is not installed`);
+  }
+
+  await fs.unlink(confinePluginPath(target.fileName)).catch(() => undefined);
+  await fs.unlink(confinePluginPath(`${target.fileName}.disabled`)).catch(() => undefined);
+
+  const nextList = current.filter((p) => p.slug.toLowerCase() !== safeSlug.toLowerCase());
+  await writeManifest(nextList);
+  return nextList;
+}
+
+export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
+  const current = await readManifest();
+  if (current.length === 0) return current;
+
+  const updated: InstalledPlugin[] = new Array(current.length);
+  const CONCURRENCY = 4;
+
+  for (let i = 0; i < current.length; i += CONCURRENCY) {
+    const batch = current.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (plugin) => {
+        try {
+          const versions = await getHangarProjectVersions(plugin.slug, 8);
+          const latest =
+            versions.find((v) => v.channelName.toLowerCase() === 'release')?.name ||
+            versions[0]?.name ||
+            plugin.latestVersion;
+          return {
+            ...plugin,
+            latestVersion: latest,
+            updateAvailable: Boolean(latest && latest !== plugin.installedVersion),
+            lastCheckedAt: Date.now(),
+          };
+        } catch {
+          return { ...plugin, lastCheckedAt: Date.now() };
+        }
+      })
+    );
+    for (let j = 0; j < results.length; j++) {
+      updated[i + j] = results[j];
+    }
+  }
+
+  await writeManifest(updated);
+  return updated;
+}
+
+export async function seedDefaultPluginsIfEmpty(): Promise<InstalledPlugin[]> {
+  const existing = await readManifest();
+  if (existing.length > 0) return existing;
+
+  // Bootstrap 3 widely-used Velocity plugins directly from Hangar on first startup
+  const starterSlugs = ['ViaVersion', 'MiniMOTD', 'floodgate'];
+  for (const slug of starterSlugs) {
+    try {
+      await installHangarPlugin(slug);
+    } catch {
+      // Non-fatal if Hangar is momentarily unreachable during boot
+    }
+  }
+  return readManifest();
+}
