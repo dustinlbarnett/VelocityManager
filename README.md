@@ -24,14 +24,13 @@ VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency me
 
 ## Quick Start
 
-### Option 1: Docker Compose (Recommended)
+### Option 1: Docker Compose (Recommended — Pre-Built GHCR Image)
 
-Requires Docker Engine with the Compose plugin.
+Requires Docker Engine with the Compose plugin. Pulls the multi-arch (`linux/amd64` and `linux/arm64`) image directly from **GitHub Container Registry** (`ghcr.io`) without cloning or compiling locally:
 
 ```bash
-git clone https://github.com/dustinlbarnett/VelocityManager.git
-cd VelocityManager
-docker compose up -d --build
+curl -fsSLO https://raw.githubusercontent.com/dustinlbarnett/VelocityManager/main/compose.yaml
+docker compose up -d
 ```
 
 Open `http://localhost:3000` in your browser. Downloaded Hangar plugins and manifests persist in the `velocitymanager_data` Docker volume (`/app/data`).
@@ -41,10 +40,7 @@ Example `compose.yaml` (included in the repository):
 ```yaml
 services:
   velocitymanager:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: velocitymanager:latest
+    image: ghcr.io/dustinlbarnett/velocitymanager:${VELOCITYMANAGER_TAG:-latest}
     container_name: velocitymanager
     restart: unless-stopped
     ports:
@@ -75,7 +71,7 @@ volumes:
   velocitymanager_data:
 ```
 
-See **[DOCKER.md](./DOCKER.md)** for custom ports, host Velocity `plugins/` bind mounts, `host.docker.internal` networking, and zero-data-loss upgrades.
+To upgrade later, run `docker compose pull && docker compose up -d`. See **[DOCKER.md](./DOCKER.md)** for version pinning, custom ports, host Velocity `plugins/` bind mounts, `host.docker.internal` networking, and building locally from source.
 
 ---
 

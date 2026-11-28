@@ -12,6 +12,10 @@ RUN npm run build
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 
+LABEL org.opencontainers.image.title="VelocityManager" \
+      org.opencontainers.image.description="Real-time Velocity Minecraft proxy monitoring dashboard and Hangar plugin manager" \
+      org.opencontainers.image.source="https://github.com/dustinlbarnett/VelocityManager"
+
 ENV NODE_ENV=production \
     PORT=3000
 

@@ -1,9 +1,6 @@
 services:
   velocitymanager:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: velocitymanager:latest
+    image: ghcr.io/dustinlbarnett/velocitymanager:${VELOCITYMANAGER_TAG:-latest}
     container_name: velocitymanager
     restart: unless-stopped
     ports:
