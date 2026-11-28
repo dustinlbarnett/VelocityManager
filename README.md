@@ -36,6 +36,45 @@ docker compose up -d --build
 
 Open `http://localhost:3000` in your browser. Downloaded Hangar plugins and manifests persist in the `velocitymanager_data` Docker volume (`/app/data`).
 
+Example `compose.yaml` (included in the repository):
+
+```yaml
+services:
+  velocitymanager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: velocitymanager:latest
+    container_name: velocitymanager
+    restart: unless-stopped
+    ports:
+      - "${VELOCITYMANAGER_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    volumes:
+      - velocitymanager_data:/app/data
+      # Optional: mount a host Velocity plugins directory directly (ensure UID 1000 write access)
+      # - /opt/velocity/plugins:/app/data/plugins
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  velocitymanager_data:
+```
+
 See **[DOCKER.md](./DOCKER.md)** for custom ports, host Velocity `plugins/` bind mounts, `host.docker.internal` networking, and zero-data-loss upgrades.
 
 ---

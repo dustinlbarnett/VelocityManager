@@ -43,7 +43,7 @@ function PluginAvatar({ url, name }: { url: string | null; name: string }) {
 
   if (!url || failed) {
     return (
-      <div className="w-10 h-10 rounded-lg bg-slate-800 border border-slate-700/80 flex items-center justify-center text-sm font-semibold text-emerald-400 shrink-0">
+      <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 flex items-center justify-center text-sm font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
         {name.slice(0, 2).toUpperCase()}
       </div>
     );
@@ -55,7 +55,7 @@ function PluginAvatar({ url, name }: { url: string | null; name: string }) {
       alt={`${name} plugin icon`}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="w-10 h-10 rounded-lg object-cover bg-slate-800 border border-slate-700/80 shrink-0"
+      className="w-10 h-10 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 shrink-0"
     />
   );
 }
@@ -265,14 +265,14 @@ export function HangarPluginsPanel({
       {/* Header & Segmented Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Hangar Plugin Manager</h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Hangar Plugin Manager</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             Install, update, and toggle Velocity proxy plugins directly from{' '}
             <a
               href="https://hangar.papermc.io/?platform=VELOCITY"
               target="_blank"
               rel="noreferrer"
-              className="text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+              className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 underline underline-offset-4"
             >
               hangar.papermc.io
             </a>
@@ -280,14 +280,14 @@ export function HangarPluginsPanel({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#111724] border border-slate-800 rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg">
           <button
             type="button"
             onClick={() => setActiveView('installed')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeView === 'installed'
                 ? 'bg-emerald-600 text-white'
-                : 'text-slate-300 hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             Installed ({installedPlugins.length})
@@ -298,7 +298,7 @@ export function HangarPluginsPanel({
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeView === 'browse'
                 ? 'bg-emerald-600 text-white'
-                : 'text-slate-300 hover:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             Browse Hangar Registry
@@ -310,15 +310,15 @@ export function HangarPluginsPanel({
         <div
           className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
             pluginActionMessage.type === 'success'
-              ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-              : 'bg-rose-950/30 border-rose-800/60 text-rose-200'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
           }`}
         >
           <span>{pluginActionMessage.text}</span>
           <button
             type="button"
             onClick={() => setPluginActionMessage(null)}
-            className="text-slate-400 hover:text-white cursor-pointer"
+            className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -329,19 +329,19 @@ export function HangarPluginsPanel({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[240px] max-w-sm">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={installedQuery}
                 onChange={(e) => setInstalledQuery(e.target.value)}
                 placeholder="Filter installed Velocity plugins..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-[#111724] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div className="flex items-center gap-3">
               {outdatedCount > 0 && (
-                <span className="text-xs font-medium text-amber-400">
+                <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
                   {outdatedCount} update{outdatedCount === 1 ? '' : 's'} available
                 </span>
               )}
@@ -349,7 +349,7 @@ export function HangarPluginsPanel({
                 type="button"
                 disabled={checkingUpdates}
                 onClick={handleCheckUpdates}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-[#111724] hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
                 {checkingUpdates ? 'Checking Hangar...' : 'Check Updates'}
@@ -357,11 +357,11 @@ export function HangarPluginsPanel({
             </div>
           </div>
 
-          <div className="bg-[#111724] border border-slate-800/90 rounded-xl overflow-hidden">
+          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden shadow-xs dark:shadow-none">
             {filteredInstalled.length === 0 ? (
               <div className="p-10 text-center">
-                <Package className="w-8 h-8 text-slate-600 mx-auto mb-3" />
-                <p className="text-sm font-medium text-slate-300">
+                <Package className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                   {installedPlugins.length === 0
                     ? 'No Velocity plugins installed yet'
                     : 'No installed plugins match your filter'}
@@ -378,18 +378,18 @@ export function HangarPluginsPanel({
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/80">
+              <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
                 {filteredInstalled.map((plugin) => (
                   <div
                     key={plugin.slug}
-                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/20 transition-colors"
+                    className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/20 transition-colors"
                   >
                     <div className="flex items-start gap-3.5 min-w-0">
                       <PluginAvatar url={plugin.avatarUrl} name={plugin.name} />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                          <h3 className="text-sm font-semibold text-slate-100">{plugin.name}</h3>
-                          <span className="text-xs text-slate-400">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{plugin.name}</h3>
+                          <span className="text-xs text-slate-600 dark:text-slate-400">
                             by {plugin.owner} · {plugin.category.replace('_', ' ')}
                           </span>
                           <a
@@ -397,16 +397,16 @@ export function HangarPluginsPanel({
                             target="_blank"
                             rel="noreferrer"
                             aria-label={`Open ${plugin.name} on Hangar`}
-                            className="text-slate-500 hover:text-emerald-400 transition-colors"
+                            className="text-slate-400 dark:text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         </div>
-                        <p className="text-xs text-slate-400 mt-1 line-clamp-1">
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 line-clamp-1">
                           {plugin.description}
                         </p>
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-500">
-                          <span className="text-slate-300">v{plugin.installedVersion}</span>
+                          <span className="text-slate-700 dark:text-slate-300">v{plugin.installedVersion}</span>
                           <span>·</span>
                           <span>{plugin.fileName}{plugin.enabled ? '' : '.disabled'}</span>
                           <span>·</span>
@@ -443,7 +443,7 @@ export function HangarPluginsPanel({
                               setBusySlug(null);
                             }
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <ArrowUpCircle className="w-3.5 h-3.5" />
                           Update to {plugin.latestVersion}
@@ -453,7 +453,7 @@ export function HangarPluginsPanel({
                       <button
                         type="button"
                         onClick={() => openVersionsModal(plugin.slug, plugin.name)}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Versions
                       </button>
@@ -471,8 +471,8 @@ export function HangarPluginsPanel({
                         }}
                         className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                           plugin.enabled
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
-                            : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-slate-200'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                            : 'bg-slate-100 dark:bg-slate-800/60 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                         }`}
                       >
                         {plugin.enabled ? 'Enabled' : 'Disabled'}
@@ -494,7 +494,7 @@ export function HangarPluginsPanel({
                             setBusySlug(null);
                           }
                         }}
-                        className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -510,13 +510,13 @@ export function HangarPluginsPanel({
           {/* Hangar Search, Category & Sort Controls */}
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[240px]">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={hangarQuery}
                 onChange={(e) => setHangarQuery(e.target.value)}
                 placeholder="Search Hangar for Velocity plugins (e.g. ViaVersion, LuckPerms, MiniMOTD)..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-[#111724] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
@@ -527,7 +527,7 @@ export function HangarPluginsPanel({
                 setCategory(e.target.value);
                 setOffset(0);
               }}
-              className="px-3 py-2 text-sm bg-[#111724] border border-slate-800 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="px-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               {CATEGORIES.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -543,7 +543,7 @@ export function HangarPluginsPanel({
                 setSort(e.target.value);
                 setOffset(0);
               }}
-              className="px-3 py-2 text-sm bg-[#111724] border border-slate-800 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="px-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="-downloads">Most Downloads</option>
               <option value="-recent_downloads">Trending Downloads</option>
@@ -553,12 +553,12 @@ export function HangarPluginsPanel({
           </div>
 
           {registryError && (
-            <div className="bg-rose-950/30 border border-rose-800/60 rounded-xl p-4 flex items-center justify-between text-sm text-rose-200">
+            <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-xl p-4 flex items-center justify-between text-sm text-rose-800 dark:text-rose-200">
               <span>{registryError}</span>
               <button
                 type="button"
                 onClick={fetchHangarProjects}
-                className="px-3 py-1 text-xs font-medium bg-rose-900/50 hover:bg-rose-900 rounded-md cursor-pointer"
+                className="px-3 py-1 text-xs font-medium bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-100 rounded-md cursor-pointer"
               >
                 Retry
               </button>
@@ -570,13 +570,13 @@ export function HangarPluginsPanel({
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
                   key={i}
-                  className="bg-[#111724] border border-slate-800/80 rounded-xl p-5 h-44 animate-pulse"
+                  className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 h-44 animate-pulse"
                 />
               ))}
             </div>
           ) : projects.length === 0 ? (
-            <div className="bg-[#111724] border border-slate-800/90 rounded-xl p-10 text-center">
-              <p className="text-sm font-medium text-slate-300">No Velocity plugins found on Hangar</p>
+            <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-10 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No Velocity plugins found on Hangar</p>
               <p className="text-xs text-slate-500 mt-1">
                 Try broadening your search terms or clearing the category filter.
               </p>
@@ -589,14 +589,14 @@ export function HangarPluginsPanel({
                 return (
                   <div
                     key={project.id}
-                    className="bg-[#111724] border border-slate-800/90 rounded-xl p-5 flex flex-col justify-between gap-4"
+                    className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-xs dark:shadow-none"
                   >
                     <div>
                       <div className="flex items-start gap-3">
                         <PluginAvatar url={project.avatarUrl} name={project.name} />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-slate-100 truncate">
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {project.name}
                             </h3>
                             <a
@@ -606,24 +606,24 @@ export function HangarPluginsPanel({
                               target="_blank"
                               rel="noreferrer"
                               aria-label={`View ${project.name} on Hangar`}
-                              className="text-slate-500 hover:text-emerald-400 shrink-0"
+                              className="text-slate-400 dark:text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 shrink-0"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                             </a>
                           </div>
-                          <div className="text-xs text-slate-400 mt-0.5 truncate">
+                          <div className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
                             {project.owner} · {project.category.replace('_', ' ')}
                           </div>
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-300 mt-3 line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-3 line-clamp-2 leading-relaxed">
                         {project.description}
                       </p>
                     </div>
 
-                    <div className="pt-3 border-t border-slate-800/80 space-y-3">
-                      <div className="flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-3">
+                      <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                         <span>{formatCompactNumber(project.downloads)} downloads</span>
                         <span>{formatCompactNumber(project.stars)} stars</span>
                       </div>
@@ -633,7 +633,7 @@ export function HangarPluginsPanel({
                           <button
                             type="button"
                             disabled
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 rounded-lg"
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 rounded-lg"
                           >
                             <Check className="w-3.5 h-3.5" />
                             Installed v{installed.installedVersion}
@@ -652,7 +652,7 @@ export function HangarPluginsPanel({
                         <button
                           type="button"
                           onClick={() => openVersionsModal(project.slug, project.name)}
-                          className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Versions
                         </button>
@@ -666,7 +666,7 @@ export function HangarPluginsPanel({
 
           {/* Pagination */}
           {totalProjects > 12 && (
-            <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-mono tabular-nums">
                 Showing {offset + 1}–{Math.min(offset + projects.length, totalProjects)} of{' '}
                 {totalProjects.toLocaleString()} Velocity plugins
@@ -676,7 +676,7 @@ export function HangarPluginsPanel({
                   type="button"
                   disabled={offset === 0 || loadingRegistry}
                   onClick={() => setOffset((o) => Math.max(0, o - 12))}
-                  className="px-3 py-1.5 bg-[#111724] border border-slate-800 rounded-lg text-slate-200 disabled:opacity-40 hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   Previous
                 </button>
@@ -684,7 +684,7 @@ export function HangarPluginsPanel({
                   type="button"
                   disabled={offset + 12 >= totalProjects || loadingRegistry}
                   onClick={() => setOffset((o) => o + 12)}
-                  className="px-3 py-1.5 bg-[#111724] border border-slate-800 rounded-lg text-slate-200 disabled:opacity-40 hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   Next
                 </button>
@@ -696,14 +696,14 @@ export function HangarPluginsPanel({
 
       {/* Version Selection Modal */}
       {versionsModalProject && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-[#111724] border border-slate-800 rounded-xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 dark:bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
-                <h2 className="text-base font-semibold text-slate-100">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   {versionsModalProject.name} — Velocity Builds
                 </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   Select a Release or Snapshot version from Hangar to download into plugins/
                 </p>
               </div>
@@ -714,19 +714,19 @@ export function HangarPluginsPanel({
                   setVersionsModalProject(null);
                 }}
                 aria-label="Close version modal"
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="overflow-y-auto divide-y divide-slate-800/80 flex-1">
+            <div className="overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/80 flex-1">
               {loadingVersions ? (
-                <div className="p-8 text-center text-sm text-slate-400">
+                <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-400">
                   Fetching Velocity artifacts from hangar.papermc.io...
                 </div>
               ) : versionsList.length === 0 ? (
-                <div className="p-8 text-center text-sm text-slate-400">
+                <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-400">
                   No Velocity builds returned for this project.
                 </div>
               ) : (
@@ -738,12 +738,12 @@ export function HangarPluginsPanel({
                   return (
                     <div
                       key={ver.id}
-                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-800/20"
+                      className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/20"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-sm">
-                          <span className="font-mono font-medium text-slate-100">{ver.name}</span>
-                          <span className="text-xs text-slate-400">
+                          <span className="font-mono font-medium text-slate-900 dark:text-slate-100">{ver.name}</span>
+                          <span className="text-xs text-slate-600 dark:text-slate-400">
                             · {ver.channelName} · {formatBytes(ver.sizeBytes)}
                           </span>
                         </div>
@@ -755,7 +755,7 @@ export function HangarPluginsPanel({
                       </div>
 
                       {isCurrent ? (
-                        <span className="text-xs font-medium text-emerald-400 whitespace-nowrap shrink-0">
+                        <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
                           Active Build
                         </span>
                       ) : (

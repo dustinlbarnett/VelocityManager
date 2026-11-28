@@ -106,13 +106,13 @@ export function TerminalPanel({
   const levelColor = (level: ConsoleLogLevel) => {
     switch (level) {
       case 'WARN':
-        return 'text-amber-400';
+        return 'text-amber-600 dark:text-amber-400';
       case 'ERROR':
-        return 'text-rose-400';
+        return 'text-rose-600 dark:text-rose-400';
       case 'CMD':
-        return 'text-emerald-400';
+        return 'text-emerald-600 dark:text-emerald-400';
       default:
-        return 'text-sky-400';
+        return 'text-sky-600 dark:text-sky-400';
     }
   };
 
@@ -120,23 +120,23 @@ export function TerminalPanel({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Proxy Console & Logs</h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Proxy Console & Logs</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             Stream live Velocity console output over WebSocket and run administrative commands on{' '}
-            <span className="font-mono text-slate-300">{proxyName}</span>.
+            <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>.
           </p>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-400">
+        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
           <span>
             State:{' '}
             <span
               className={
                 status === 'online'
-                  ? 'text-emerald-400'
+                  ? 'text-emerald-600 dark:text-emerald-400'
                   : status === 'reloading'
-                  ? 'text-amber-400'
-                  : 'text-rose-400'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-rose-600 dark:text-rose-400'
               }
             >
               {status}
@@ -151,17 +151,17 @@ export function TerminalPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[260px]">
           <div className="relative flex-1 min-w-[200px] max-w-xs">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter logs by keyword or source..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-[#111724] border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#111724] border border-slate-800 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg">
             {(['ALL', 'INFO', 'WARN', 'ERROR', 'CMD'] as const).map((lvl) => (
               <button
                 key={lvl}
@@ -169,8 +169,8 @@ export function TerminalPanel({
                 onClick={() => setLevelFilter(lvl)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   levelFilter === lvl
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-slate-900 dark:bg-slate-800 text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {lvl === 'ALL' ? 'All' : lvl}
@@ -185,8 +185,8 @@ export function TerminalPanel({
             onClick={() => setFollowOutput((v) => !v)}
             className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               followOutput
-                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                : 'bg-[#111724] border-slate-800 text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-white dark:bg-[#111724] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             {followOutput ? 'Auto-Scroll On' : 'Auto-Scroll Off'}
@@ -195,7 +195,7 @@ export function TerminalPanel({
           <button
             type="button"
             onClick={() => onClearLogs()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#111724] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Clear
@@ -204,7 +204,7 @@ export function TerminalPanel({
       </div>
 
       {/* Terminal Viewport + Command Prompt */}
-      <div className="bg-[#070B12] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+      <div className="bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col shadow-xs dark:shadow-none">
         <div
           ref={logViewportRef}
           className="h-[430px] overflow-y-auto p-4 font-mono text-xs leading-6 space-y-0.5 select-text"
@@ -217,7 +217,7 @@ export function TerminalPanel({
             filteredLogs.map((entry) => (
               <div
                 key={entry.id}
-                className="flex items-start gap-2.5 px-2 py-0.5 rounded hover:bg-slate-900/60"
+                className="flex items-start gap-2.5 px-2 py-0.5 rounded hover:bg-slate-200/50 dark:hover:bg-slate-900/60"
               >
                 <span className="text-slate-500 tabular-nums shrink-0">
                   [{formatTimestamp(entry.timestamp)}]
@@ -225,16 +225,16 @@ export function TerminalPanel({
                 <span className={`font-semibold w-12 shrink-0 ${levelColor(entry.level)}`}>
                   [{entry.level}]
                 </span>
-                <span className="text-slate-400 shrink-0">[{entry.source}]:</span>
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">[{entry.source}]:</span>
                 <span
                   className={`break-words whitespace-pre-wrap min-w-0 flex-1 ${
                     entry.level === 'CMD'
-                      ? 'text-emerald-300 font-medium'
+                      ? 'text-emerald-700 dark:text-emerald-300 font-medium'
                       : entry.level === 'ERROR'
-                      ? 'text-rose-200'
+                      ? 'text-rose-700 dark:text-rose-200'
                       : entry.level === 'WARN'
-                      ? 'text-amber-200'
-                      : 'text-slate-200'
+                      ? 'text-amber-800 dark:text-amber-200'
+                      : 'text-slate-800 dark:text-slate-200'
                   }`}
                 >
                   {entry.message}
@@ -245,7 +245,7 @@ export function TerminalPanel({
         </div>
 
         {/* Quick Commands Bar */}
-        <div className="px-4 py-2 bg-[#0D131F] border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+        <div className="px-4 py-2 bg-slate-100/80 dark:bg-[#0D131F] border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-slate-500 mr-1">Quick run:</span>
           {QUICK_COMMANDS.map((cmd) => (
             <button
@@ -253,7 +253,7 @@ export function TerminalPanel({
               type="button"
               disabled={submitting}
               onClick={() => execute(cmd)}
-              className="px-2.5 py-1 text-xs font-mono bg-[#0A0E17] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0A0E17] hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {cmd}
             </button>
@@ -263,9 +263,9 @@ export function TerminalPanel({
         {/* Command Input Form */}
         <form
           onSubmit={handleSubmit}
-          className="px-4 py-3 bg-[#111724] border-t border-slate-800 flex items-center gap-3"
+          className="px-4 py-3 bg-white dark:bg-[#111724] border-t border-slate-200 dark:border-slate-800 flex items-center gap-3"
         >
-          <span className="font-mono text-sm font-semibold text-emerald-400 select-none">&gt;</span>
+          <span className="font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400 select-none">&gt;</span>
           <input
             ref={inputRef}
             type="text"
@@ -273,7 +273,7 @@ export function TerminalPanel({
             onChange={(e) => setCommandInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder='Enter Velocity command (e.g. "help", "glist", "send Astrid_MC survival-smp", "velocity plugins")'
-            className="flex-1 bg-transparent text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
           />
           <button
             type="submit"

@@ -65,18 +65,18 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
   };
 
   return (
-    <div className="bg-[#111724] border border-slate-800/90 rounded-xl p-5">
+    <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
       <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">Real-Time Latency Telemetry</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Real-Time Latency Telemetry</h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Live round-trip latency window across the last {data.length} WebSocket frames
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 bg-[#0A0E17] border border-slate-800 rounded-lg p-1 text-xs">
-            <span className="px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-300 font-medium whitespace-nowrap">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-xs">
+            <span className="px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium whitespace-nowrap">
               Avg RTT
             </span>
             <button
@@ -84,8 +84,8 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
               onClick={() => setShowP95((v) => !v)}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showP95
-                  ? 'bg-sky-500/15 text-sky-300'
-                  : 'text-slate-500 hover:text-slate-300'
+                  ? 'bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               }`}
             >
               P95
@@ -95,8 +95,8 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
               onClick={() => setShowP99((v) => !v)}
               className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showP99
-                  ? 'bg-amber-500/15 text-amber-300'
-                  : 'text-slate-500 hover:text-slate-300'
+                  ? 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               }`}
             >
               P99
@@ -106,32 +106,32 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
       </div>
 
       {/* Live readout bar */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-slate-400 pb-3 mb-2 border-b border-slate-800/80 font-mono tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-slate-600 dark:text-slate-400 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800/80 font-mono tabular-nums">
         <span>
-          Sample <span className="text-slate-200">{activePoint ? formatTime(activePoint.timestamp) : '--:--:--'}</span>
+          Sample <span className="text-slate-900 dark:text-slate-200">{activePoint ? formatTime(activePoint.timestamp) : '--:--:--'}</span>
         </span>
         <span>
-          Avg <span className="text-emerald-400 font-semibold">{activePoint ? `${activePoint.avgMs.toFixed(1)} ms` : '0.0 ms'}</span>
+          Avg <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{activePoint ? `${activePoint.avgMs.toFixed(1)} ms` : '0.0 ms'}</span>
         </span>
         {showP95 && (
           <span>
-            P95 <span className="text-sky-400 font-semibold">{activePoint ? `${activePoint.p95Ms.toFixed(1)} ms` : '0.0 ms'}</span>
+            P95 <span className="text-sky-600 dark:text-sky-400 font-semibold">{activePoint ? `${activePoint.p95Ms.toFixed(1)} ms` : '0.0 ms'}</span>
           </span>
         )}
         {showP99 && (
           <span>
-            P99 <span className="text-amber-400 font-semibold">{activePoint ? `${activePoint.p99Ms.toFixed(1)} ms` : '0.0 ms'}</span>
+            P99 <span className="text-amber-600 dark:text-amber-400 font-semibold">{activePoint ? `${activePoint.p99Ms.toFixed(1)} ms` : '0.0 ms'}</span>
           </span>
         )}
         <span>
-          Players <span className="text-slate-200">{activePoint?.onlinePlayers ?? 0}</span>
+          Players <span className="text-slate-900 dark:text-slate-200">{activePoint?.onlinePlayers ?? 0}</span>
         </span>
       </div>
 
       <div className="relative w-full">
         {isOffline && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0A0E17]/60 rounded-lg">
-            <span className="text-sm font-medium text-slate-300">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-[#0A0E17]/60 rounded-lg">
+            <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
               Proxy telemetry paused while server is offline
             </span>
           </div>
@@ -144,7 +144,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
         >
           <defs>
             <linearGradient id="avgLatencyFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
+              <stop offset="0%" stopColor="#10b981" stopOpacity="0.24" />
               <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
             </linearGradient>
           </defs>
@@ -159,7 +159,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
                   y1={y}
                   x2={width - pad.right}
                   y2={y}
-                  stroke="#1E293B"
+                  className="stroke-slate-200 dark:stroke-slate-800"
                   strokeWidth="1"
                   strokeDasharray={tick === 0 ? undefined : '3 3'}
                 />
@@ -213,7 +213,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
             <path
               d={p95Path}
               fill="none"
-              stroke="#38bdf8"
+              stroke="#0ea5e9"
               strokeWidth="1.75"
               strokeLinejoin="round"
             />
@@ -236,7 +236,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
                 y1={pad.top}
                 x2={points[hoverIdx].x}
                 y2={pad.top + plotH}
-                stroke="#475569"
+                className="stroke-slate-400 dark:stroke-slate-600"
                 strokeWidth="1"
               />
               <circle
@@ -244,7 +244,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
                 cy={points[hoverIdx].yAvg}
                 r="4"
                 fill="#10b981"
-                stroke="#0A0E17"
+                className="stroke-white dark:stroke-[#0A0E17]"
                 strokeWidth="2"
               />
               {showP95 && (
@@ -252,8 +252,8 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
                   cx={points[hoverIdx].x}
                   cy={points[hoverIdx].yP95}
                   r="3.5"
-                  fill="#38bdf8"
-                  stroke="#0A0E17"
+                  fill="#0ea5e9"
+                  className="stroke-white dark:stroke-[#0A0E17]"
                   strokeWidth="1.5"
                 />
               )}
@@ -263,7 +263,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
                   cy={points[hoverIdx].yP99}
                   r="3.5"
                   fill="#f59e0b"
-                  stroke="#0A0E17"
+                  className="stroke-white dark:stroke-[#0A0E17]"
                   strokeWidth="1.5"
                 />
               )}
