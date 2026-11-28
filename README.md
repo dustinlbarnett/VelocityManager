@@ -5,6 +5,8 @@
 
 Real-time **Velocity Minecraft proxy** monitoring dashboard, live WebSocket latency telemetry console, and **PaperMC Hangar** plugin manager.
 
+**Repository:** [github.com/dustinlbarnett/VelocityManager](https://github.com/dustinlbarnett/VelocityManager)
+
 VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency metrics without page reloads, connects to live Velocity or Minecraft servers over TCP Server List Ping (SLP), checks Velocity and plugin update availability against official PaperMC APIs, and manages Velocity plugins directly from [hangar.papermc.io](https://hangar.papermc.io/).
 
 ---
@@ -27,8 +29,8 @@ VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency me
 Requires Docker Engine with the Compose plugin.
 
 ```bash
-git clone <your-repository-url>
-cd <repository-directory>
+git clone https://github.com/dustinlbarnett/VelocityManager.git
+cd VelocityManager
 docker compose up -d --build
 ```
 
