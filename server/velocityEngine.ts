@@ -269,6 +269,11 @@ export class VelocityTelemetryEngine {
   ];
 
   private players: ConnectedPlayer[] = [];
+  private playersByServer = new Map<string, Map<string, ConnectedPlayer>>();
+  private playerByUuid = new Map<string, ConnectedPlayer>();
+  private playerByLowerUsername = new Map<string, ConnectedPlayer>();
+  private latencyScratch: number[] = [];
+  private cachedLatencyStats = { avg: 20, p50: 20, p95: 32, p99: 38 };
   private metrics: ProxyMetrics = {
     onlinePlayers: 65,
     maxPlayers: 500,
@@ -372,6 +377,82 @@ export class VelocityTelemetryEngine {
     );
   }
 
+  private addPlayerToIndex(player: ConnectedPlayer): void {
+    this.playerByUuid.set(player.uuid, player);
+    this.playerByLowerUsername.set(player.username.toLowerCase(), player);
+    let bucket = this.playersByServer.get(player.server);
+    if (!bucket) {
+      bucket = new Map<string, ConnectedPlayer>();
+      this.playersByServer.set(player.server, bucket);
+    }
+    bucket.set(player.uuid, player);
+  }
+
+  private removePlayerFromIndex(player: ConnectedPlayer): void {
+    this.playerByUuid.delete(player.uuid);
+    this.playerByLowerUsername.delete(player.username.toLowerCase());
+    const bucket = this.playersByServer.get(player.server);
+    if (bucket) {
+      bucket.delete(player.uuid);
+      if (bucket.size === 0) {
+        this.playersByServer.delete(player.server);
+      }
+    }
+  }
+
+  private movePlayerInIndex(player: ConnectedPlayer, fromServer: string, toServer: string): void {
+    if (fromServer !== toServer) {
+      const oldBucket = this.playersByServer.get(fromServer);
+      if (oldBucket) {
+        oldBucket.delete(player.uuid);
+        if (oldBucket.size === 0) {
+          this.playersByServer.delete(fromServer);
+        }
+      }
+    }
+    player.server = toServer;
+    let newBucket = this.playersByServer.get(toServer);
+    if (!newBucket) {
+      newBucket = new Map<string, ConnectedPlayer>();
+      this.playersByServer.set(toServer, newBucket);
+    }
+    newBucket.set(player.uuid, player);
+  }
+
+  private rebuildPlayerIndexes(): void {
+    this.playersByServer.clear();
+    this.playerByUuid.clear();
+    this.playerByLowerUsername.clear();
+    for (const player of this.players) {
+      this.addPlayerToIndex(player);
+    }
+    this.recomputeLatencyStats();
+  }
+
+  private recomputeLatencyStats(): void {
+    const len = this.players.length;
+    if (len === 0) {
+      this.latencyScratch.length = 0;
+      this.cachedLatencyStats = { avg: 20, p50: 20, p95: 32, p99: 38 };
+      return;
+    }
+
+    this.latencyScratch.length = len;
+    let sum = 0;
+    for (let i = 0; i < len; i++) {
+      const lat = this.players[i].latencyMs;
+      this.latencyScratch[i] = lat;
+      sum += lat;
+    }
+    this.latencyScratch.sort((a, b) => a - b);
+
+    const avg = sum / len;
+    const p50 = this.latencyScratch[Math.floor(len * 0.5)] ?? avg;
+    const p95 = this.latencyScratch[Math.floor(len * 0.95)] ?? avg * 1.6;
+    const p99 = this.latencyScratch[Math.floor(len * 0.99)] ?? avg * 1.9;
+    this.cachedLatencyStats = { avg, p50, p95, p99 };
+  }
+
   private seedInitialPlayers(): void {
     const now = Date.now();
     this.players = PLAYER_NAMES.slice(0, 18).map((name, idx) => {
@@ -388,6 +469,7 @@ export class VelocityTelemetryEngine {
       };
     });
     this.sortPlayersAlphabetically();
+    this.rebuildPlayerIndexes();
     this.recomputeManagedCounts();
   }
 
@@ -409,15 +491,27 @@ export class VelocityTelemetryEngine {
     }
   }
 
-  private recomputeManagedCounts(): void {
+  private recomputeManagedCounts(
+    backendPatchMap?: Map<string, Partial<BackendServer> & { id: string }>
+  ): void {
     if (this.config.mode !== 'managed') return;
+    let total = 0;
     for (const b of this.backends) {
-      if (b.isExternalProbe) continue;
-      const assigned = this.players.filter((p) => p.server === b.name).length;
-      // Include background players beyond visible roster slice or sync directly to roster
-      b.onlinePlayers = assigned;
+      if (!b.isExternalProbe) {
+        const nextCount = this.playersByServer.get(b.name)?.size ?? 0;
+        if (b.onlinePlayers !== nextCount) {
+          b.onlinePlayers = nextCount;
+          if (backendPatchMap) {
+            const existing = backendPatchMap.get(b.id) ?? { id: b.id };
+            existing.onlinePlayers = nextCount;
+            backendPatchMap.set(b.id, existing);
+          }
+        }
+      }
+      if (b.status !== 'offline') {
+        total += b.onlinePlayers;
+      }
     }
-    const total = this.backends.reduce((sum, b) => sum + (b.status === 'offline' ? 0 : b.onlinePlayers), 0);
     this.metrics.onlinePlayers = total;
     this.metrics.activeConnections = total;
   }
@@ -624,11 +718,20 @@ export class VelocityTelemetryEngine {
         `Total players online: ${this.metrics.onlinePlayers} / ${this.config.maxPlayers}`
       );
       for (const b of this.backends) {
-        const roster = this.players
-          .filter((p) => p.server === b.name)
-          .map((p) => p.username);
-        const listStr = roster.length > 0 ? `: ${roster.join(', ')}` : '';
-        emit('INFO', 'Velocity', `[${b.name}] (${b.onlinePlayers})${listStr}`);
+        const serverPlayers = this.playersByServer.get(b.name);
+        let listStr = '';
+        if (serverPlayers && serverPlayers.size > 0) {
+          const names: string[] = [];
+          for (const p of serverPlayers.values()) {
+            names.push(p.username);
+          }
+          listStr = `: ${names.join(', ')}`;
+        }
+        const count =
+          !b.isExternalProbe && this.config.mode === 'managed'
+            ? serverPlayers?.size ?? 0
+            : b.onlinePlayers;
+        emit('INFO', 'Velocity', `[${b.name}] (${count})${listStr}`);
       }
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
@@ -642,9 +745,7 @@ export class VelocityTelemetryEngine {
         collectNewEventsAndLogs([]);
         return { outputLogs, incrementalMessages };
       }
-      const match = this.players.find(
-        (p) => p.username.toLowerCase() === playerName.toLowerCase()
-      );
+      const match = this.playerByLowerUsername.get(playerName.toLowerCase());
       if (!match) {
         emit('ERROR', 'Velocity', `Player "${playerName}" is not currently online.`);
         collectNewEventsAndLogs([]);
@@ -669,9 +770,7 @@ export class VelocityTelemetryEngine {
         collectNewEventsAndLogs([]);
         return { outputLogs, incrementalMessages };
       }
-      const match = this.players.find(
-        (p) => p.username.toLowerCase() === playerName.toLowerCase()
-      );
+      const match = this.playerByLowerUsername.get(playerName.toLowerCase());
       if (!match) {
         emit('ERROR', 'Velocity', `Player "${playerName}" is not currently online.`);
         collectNewEventsAndLogs([]);
@@ -830,15 +929,21 @@ export class VelocityTelemetryEngine {
     messages: WsServerMessage[];
   } {
     this.clearStatusTransitionTimer();
-    const prevPlayers = this.players.map((p) => ({ ...p }));
-    const prevBackends = this.backends.map((b) => ({ ...b }));
     const prevMetrics = { ...this.metrics };
+    const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+    let playersDelta: PlayersDelta | undefined;
 
     let event: ServerEvent;
 
     if (action === 'stop') {
+      const removedUuids = this.players.map((p) => p.uuid);
+      if (removedUuids.length > 0) {
+        playersDelta = { removed: removedUuids };
+      }
       this.status = 'offline';
       this.players = [];
+      this.rebuildPlayerIndexes();
+      this.recomputeManagedCounts(backendPatchMap);
       this.metrics.onlinePlayers = 0;
       this.metrics.activeConnections = 0;
       this.metrics.packetsInPerSec = 0;
@@ -849,7 +954,14 @@ export class VelocityTelemetryEngine {
       this.status = 'online';
       this.startedAt = Date.now();
       if (this.config.mode === 'managed') {
+        const prevPlayers = this.players.map((p) => ({ ...p }));
         this.seedInitialPlayers();
+        playersDelta = diffPlayers(prevPlayers, this.players);
+        for (const b of this.backends) {
+          if (!b.isExternalProbe) {
+            backendPatchMap.set(b.id, { id: b.id, onlinePlayers: b.onlinePlayers });
+          }
+        }
       }
       event = this.addEvent('proxy', 'success', `Proxy ${this.config.name} started on port ${this.config.port}`);
     } else if (action === 'restart') {
@@ -876,11 +988,12 @@ export class VelocityTelemetryEngine {
       },
     });
 
-    const backendsDelta = diffBackends(prevBackends, this.backends);
-    if (backendsDelta) {
-      messages.push({ type: 'backends:delta', payload: backendsDelta });
+    if (backendPatchMap.size > 0) {
+      messages.push({
+        type: 'backends:delta',
+        payload: { updated: Array.from(backendPatchMap.values()) },
+      });
     }
-    const playersDelta = diffPlayers(prevPlayers, this.players);
     if (playersDelta) {
       messages.push({ type: 'players:delta', payload: playersDelta });
     }
@@ -938,6 +1051,7 @@ export class VelocityTelemetryEngine {
     }
 
     this.backends.push(node);
+    this.recomputeManagedCounts();
     const evt = this.addEvent('node', 'success', `Registered backend node ${node.name} (${node.host}:${node.port})`);
     const messages: WsServerMessage[] = [
       { type: 'backends:delta', payload: { added: [{ ...node }] } },
@@ -953,27 +1067,35 @@ export class VelocityTelemetryEngine {
     const target = this.backends.find((b) => b.id === id);
     if (!target) throw new Error('Backend node not found');
 
-    const prevPlayers = this.players.map((p) => ({ ...p }));
     const prevMetrics = { ...this.metrics };
-
     this.backends = this.backends.filter((b) => b.id !== id);
     const fallback = this.backends[0]?.name || 'lobby-01';
-    this.players = this.players.map((p) => (p.server === target.name ? { ...p, server: fallback } : p));
-    const prevBackends = this.backends.map((b) => ({ ...b }));
-    this.recomputeManagedCounts();
+
+    const playerUpdates: Array<Partial<ConnectedPlayer> & { uuid: string }> = [];
+    const displacedBucket = this.playersByServer.get(target.name);
+    if (displacedBucket && displacedBucket.size > 0) {
+      for (const player of Array.from(displacedBucket.values())) {
+        this.movePlayerInIndex(player, target.name, fallback);
+        playerUpdates.push({ uuid: player.uuid, server: fallback });
+      }
+    }
+
+    const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+    this.recomputeManagedCounts(backendPatchMap);
 
     const evt = this.addEvent('node', 'warning', `Removed backend node ${target.name} from proxy routing`);
     const messages: WsServerMessage[] = [
-      { type: 'backends:delta', payload: { removed: [id] } },
+      {
+        type: 'backends:delta',
+        payload: {
+          removed: [id],
+          ...(backendPatchMap.size > 0 ? { updated: Array.from(backendPatchMap.values()) } : {}),
+        },
+      },
     ];
 
-    const fallbackBackendDelta = diffBackends(prevBackends, this.backends);
-    if (fallbackBackendDelta?.updated) {
-      messages.push({ type: 'backends:delta', payload: { updated: fallbackBackendDelta.updated } });
-    }
-    const playersDelta = diffPlayers(prevPlayers, this.players);
-    if (playersDelta) {
-      messages.push({ type: 'players:delta', payload: playersDelta });
+    if (playerUpdates.length > 0) {
+      messages.push({ type: 'players:delta', payload: { updated: playerUpdates } });
     }
     const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
     if (metricsPatch) {
@@ -1048,55 +1170,61 @@ export class VelocityTelemetryEngine {
     player: ConnectedPlayer;
     messages: WsServerMessage[];
   } {
-    const playerIdx = this.players.findIndex((p) => p.uuid === uuid);
-    if (playerIdx === -1) throw new Error('Player session not found');
+    const player = this.playerByUuid.get(uuid);
+    if (!player) throw new Error('Player session not found');
     const backend = this.backends.find((b) => b.name === targetServerName && b.status !== 'offline');
     if (!backend) throw new Error(`Target server "${targetServerName}" is unavailable`);
 
-    const prevBackends = this.backends.map((b) => ({ ...b }));
-    const prevServer = this.players[playerIdx].server;
-    const updated: ConnectedPlayer = {
-      ...this.players[playerIdx],
-      server: backend.name,
-    };
-    this.players[playerIdx] = updated;
-    this.recomputeManagedCounts();
+    const prevServer = player.server;
+    this.movePlayerInIndex(player, prevServer, backend.name);
 
-    const evt = this.addEvent('player', 'info', `Transferred ${updated.username} from ${prevServer} → ${backend.name}`);
+    const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+    this.recomputeManagedCounts(backendPatchMap);
+
+    const evt = this.addEvent('player', 'info', `Transferred ${player.username} from ${prevServer} → ${backend.name}`);
     const messages: WsServerMessage[] = [
-      { type: 'players:delta', payload: { updated: [{ uuid: updated.uuid, server: updated.server }] } },
+      { type: 'players:delta', payload: { updated: [{ uuid: player.uuid, server: player.server }] } },
     ];
-    const backendsDelta = diffBackends(prevBackends, this.backends);
-    if (backendsDelta) {
-      messages.push({ type: 'backends:delta', payload: backendsDelta });
+    if (backendPatchMap.size > 0) {
+      messages.push({
+        type: 'backends:delta',
+        payload: { updated: Array.from(backendPatchMap.values()) },
+      });
     }
     messages.push({ type: 'event:new', payload: evt });
     const latestLog = this.getLatestLog();
     if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
 
-    return { player: { ...updated }, messages };
+    return { player: { ...player }, messages };
   }
 
   public kickPlayer(uuid: string): {
     username: string;
     messages: WsServerMessage[];
   } {
-    const player = this.players.find((p) => p.uuid === uuid);
+    const player = this.playerByUuid.get(uuid);
     if (!player) throw new Error('Player session not found');
 
-    const prevBackends = this.backends.map((b) => ({ ...b }));
     const prevMetrics = { ...this.metrics };
+    const idx = this.players.indexOf(player);
+    if (idx !== -1) {
+      this.players.splice(idx, 1);
+    }
+    this.removePlayerFromIndex(player);
+    this.recomputeLatencyStats();
 
-    this.players = this.players.filter((p) => p.uuid !== uuid);
-    this.recomputeManagedCounts();
+    const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+    this.recomputeManagedCounts(backendPatchMap);
     const evt = this.addEvent('player', 'warning', `Disconnected ${player.username} from proxy`);
 
     const messages: WsServerMessage[] = [
       { type: 'players:delta', payload: { removed: [uuid] } },
     ];
-    const backendsDelta = diffBackends(prevBackends, this.backends);
-    if (backendsDelta) {
-      messages.push({ type: 'backends:delta', payload: backendsDelta });
+    if (backendPatchMap.size > 0) {
+      messages.push({
+        type: 'backends:delta',
+        payload: { updated: Array.from(backendPatchMap.values()) },
+      });
     }
     const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
     if (metricsPatch) {
@@ -1112,7 +1240,10 @@ export class VelocityTelemetryEngine {
     return { username: player.username, messages };
   }
 
-  private async probeDueExternalBackends(now: number): Promise<void> {
+  private async probeDueExternalBackends(
+    now: number,
+    backendPatchMap: Map<string, Partial<BackendServer> & { id: string }>
+  ): Promise<void> {
     const dueNodes = this.backends.filter(
       (b) =>
         b.isExternalProbe &&
@@ -1129,7 +1260,7 @@ export class VelocityTelemetryEngine {
           const idx = this.backends.findIndex((b) => b.id === target.id);
           if (idx === -1) return;
           const current = this.backends[idx];
-          this.backends[idx] = {
+          const updated: BackendServer = {
             ...current,
             status: res.online ? (res.latencyMs > 120 ? 'degraded' : 'online') : 'offline',
             latencyMs: res.latencyMs,
@@ -1140,6 +1271,12 @@ export class VelocityTelemetryEngine {
             lastCheckedAt: Date.now(),
             lastError: res.error,
           };
+          this.backends[idx] = updated;
+          const patch = diffObjectFields(current, updated);
+          if (patch) {
+            const existing = backendPatchMap.get(updated.id) ?? { id: updated.id };
+            backendPatchMap.set(updated.id, { ...existing, ...patch });
+          }
         })
       );
     }
@@ -1157,9 +1294,6 @@ export class VelocityTelemetryEngine {
     const prevStatus = this.status;
     const prevLastProbeError = this.lastProbeError;
     const prevMetrics = { ...this.metrics };
-    const prevBackends = this.backends.map((b) => ({ ...b }));
-    const prevPlayers = this.players.map((p) => ({ ...p }));
-    const prevConfig = { ...this.config };
 
     if (this.status === 'offline') {
       const point: LatencyPoint = {
@@ -1179,7 +1313,11 @@ export class VelocityTelemetryEngine {
       };
     }
 
+    const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+
     if (this.config.mode === 'external') {
+      const prevConfig = { ...this.config };
+      let playersDelta: PlayersDelta | undefined;
       const probe = await pingMinecraftServer(this.config.host, this.config.port);
       const probeEnd = Date.now();
 
@@ -1217,6 +1355,7 @@ export class VelocityTelemetryEngine {
             probeEnd - this.lastPlayersSyncAt >= VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS);
 
         if (shouldSyncExternalPlayers) {
+          const prevPlayers = this.players.map((p) => ({ ...p }));
           this.players = probe.samplePlayers.map((sp, i) => ({
             uuid: sp.id || makeUuid(sp.name),
             username: sp.name,
@@ -1228,7 +1367,9 @@ export class VelocityTelemetryEngine {
             region: 'external',
           }));
           this.sortPlayersAlphabetically();
+          this.rebuildPlayerIndexes();
           this.lastPlayersSyncAt = probeEnd;
+          playersDelta = diffPlayers(prevPlayers, this.players);
         }
       } else {
         this.status = 'unreachable';
@@ -1245,7 +1386,7 @@ export class VelocityTelemetryEngine {
       }
 
       // Probe external backend nodes on a gentler >=10s cooldown to avoid overloading monitored servers
-      await this.probeDueExternalBackends(probeEnd);
+      await this.probeDueExternalBackends(probeEnd, backendPatchMap);
 
       const point: LatencyPoint = {
         timestamp: probeEnd,
@@ -1258,8 +1399,6 @@ export class VelocityTelemetryEngine {
       this.latencyHistory = [...this.latencyHistory.slice(-59), point];
 
       const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
-      const backendsDelta = diffBackends(prevBackends, this.backends);
-      const playersDelta = diffPlayers(prevPlayers, this.players);
       const configPatch = diffObjectFields(prevConfig, this.config);
 
       const tickDelta: TelemetryTickDelta = {
@@ -1268,7 +1407,9 @@ export class VelocityTelemetryEngine {
         ...(this.status !== prevStatus ? { status: this.status } : {}),
         ...(this.lastProbeError !== prevLastProbeError ? { lastProbeError: this.lastProbeError } : {}),
         ...(metricsPatch ? { metrics: metricsPatch } : {}),
-        ...(backendsDelta ? { backends: backendsDelta } : {}),
+        ...(backendPatchMap.size > 0
+          ? { backends: { updated: Array.from(backendPatchMap.values()) } }
+          : {}),
         ...(playersDelta ? { players: playersDelta } : {}),
         ...(configPatch ? { configPatch } : {}),
       };
@@ -1278,7 +1419,7 @@ export class VelocityTelemetryEngine {
 
     // Managed cluster telemetry update
     this.lastProbeError = null;
-    const onlineBackends = this.backends.filter((b) => b.status !== 'offline');
+    const onlineBackends: BackendServer[] = [];
 
     for (let i = 0; i < this.backends.length; i++) {
       const b = this.backends[i];
@@ -1287,19 +1428,46 @@ export class VelocityTelemetryEngine {
         const baseTarget = b.name.includes('eu') ? 18.0 : b.name.includes('survival') ? 6.8 : 3.9;
         const nextLat = round1(Math.max(1.5, Math.min(48, b.latencyMs * 0.7 + (baseTarget + jitter) * 0.3)));
         const nextTps = round1(Math.min(20.0, Math.max(18.6, b.tps + (Math.random() - 0.48) * 0.08)));
-        this.backends[i] = {
-          ...b,
-          latencyMs: nextLat,
-          tps: nextTps,
-          status: nextLat > 80 || nextTps < 18.0 ? 'degraded' : 'online',
-          lastCheckedAt: now,
-        };
+        const nextStatus: BackendServer['status'] = nextLat > 80 || nextTps < 18.0 ? 'degraded' : 'online';
+
+        const patch: Partial<BackendServer> & { id: string } = { id: b.id };
+        let hasPatch = false;
+        if (b.latencyMs !== nextLat) {
+          b.latencyMs = nextLat;
+          patch.latencyMs = nextLat;
+          hasPatch = true;
+        }
+        if (b.tps !== nextTps) {
+          b.tps = nextTps;
+          patch.tps = nextTps;
+          hasPatch = true;
+        }
+        if (b.status !== nextStatus) {
+          b.status = nextStatus;
+          patch.status = nextStatus;
+          hasPatch = true;
+        }
+        if (b.lastCheckedAt !== now) {
+          b.lastCheckedAt = now;
+          patch.lastCheckedAt = now;
+          hasPatch = true;
+        }
+        if (hasPatch) {
+          backendPatchMap.set(b.id, patch);
+        }
+      }
+      if (b.status !== 'offline') {
+        onlineBackends.push(b);
       }
     }
-    await this.probeDueExternalBackends(now);
+    await this.probeDueExternalBackends(now, backendPatchMap);
 
     // Organic player join / leave / server transfer activity on a realistic 35s cadence
     let rosterChanged = false;
+    let addedPlayer: ConnectedPlayer | undefined;
+    let removedUuid: string | undefined;
+    const updatedPlayersMap = new Map<string, Partial<ConnectedPlayer> & { uuid: string }>();
+
     if (
       now - this.lastPlayerChurnAt >= VelocityTelemetryEngine.PLAYER_CHURN_INTERVAL_MS &&
       onlineBackends.length > 0
@@ -1307,7 +1475,12 @@ export class VelocityTelemetryEngine {
       this.lastPlayerChurnAt = now;
       const roll = Math.random();
       if (roll < 0.35 && this.players.length < PLAYER_NAMES.length) {
-        const available = PLAYER_NAMES.filter((n) => !this.players.some((p) => p.username === n));
+        const available: string[] = [];
+        for (const n of PLAYER_NAMES) {
+          if (!this.playerByLowerUsername.has(n.toLowerCase())) {
+            available.push(n);
+          }
+        }
         if (available.length > 0) {
           const username = available[Math.floor(Math.random() * available.length)];
           const backend = onlineBackends[Math.floor(Math.random() * onlineBackends.length)];
@@ -1323,51 +1496,67 @@ export class VelocityTelemetryEngine {
           };
           this.players.push(joined);
           this.sortPlayersAlphabetically();
+          this.addPlayerToIndex(joined);
+          addedPlayer = { ...joined };
           rosterChanged = true;
           newEvent = this.addEvent('player', 'info', `${joined.username} connected → ${backend.name}`);
         }
       } else if (roll < 0.62 && this.players.length > 10) {
         const idx = Math.floor(Math.random() * this.players.length);
         const [left] = this.players.splice(idx, 1);
+        this.removePlayerFromIndex(left);
+        removedUuid = left.uuid;
         rosterChanged = true;
         newEvent = this.addEvent('player', 'info', `${left.username} disconnected from ${left.server}`);
       } else if (this.players.length > 0 && onlineBackends.length > 1) {
         const idx = Math.floor(Math.random() * this.players.length);
         const player = this.players[idx];
-        const choices = onlineBackends.filter((b) => b.name !== player.server);
-        if (choices.length > 0) {
-          const dest = choices[Math.floor(Math.random() * choices.length)];
-          const from = player.server;
-          this.players[idx] = { ...player, server: dest.name };
+        const from = player.server;
+        let dest: BackendServer | null = null;
+        let seenChoices = 0;
+        for (const b of onlineBackends) {
+          if (b.name !== from) {
+            seenChoices++;
+            if (Math.random() < 1 / seenChoices) {
+              dest = b;
+            }
+          }
+        }
+        if (dest) {
+          this.movePlayerInIndex(player, from, dest.name);
+          updatedPlayersMap.set(player.uuid, { uuid: player.uuid, server: dest.name });
           rosterChanged = true;
           newEvent = this.addEvent('player', 'info', `${player.username} switched ${from} → ${dest.name}`);
         }
       }
     }
 
-    // Sync individual player latencies on a standard 10s interval so the table remains calm and readable
+    // Sync individual player latencies on a standard 10s interval without allocating full player arrays
     const shouldSyncPlayers =
       rosterChanged ||
       now - this.lastPlayersSyncAt >= VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS;
 
     if (shouldSyncPlayers) {
       this.lastPlayersSyncAt = now;
-      this.players = this.players.map((p) => ({
-        ...p,
-        latencyMs: Math.max(8, Math.min(140, Math.round(p.latencyMs + (Math.random() - 0.5) * 4))),
-      }));
+      for (const p of this.players) {
+        const nextLat = Math.max(8, Math.min(140, Math.round(p.latencyMs + (Math.random() - 0.5) * 4)));
+        if (nextLat !== p.latencyMs) {
+          p.latencyMs = nextLat;
+          if (!addedPlayer || addedPlayer.uuid !== p.uuid) {
+            const existing = updatedPlayersMap.get(p.uuid) ?? { uuid: p.uuid };
+            existing.latencyMs = nextLat;
+            updatedPlayersMap.set(p.uuid, existing);
+          } else {
+            addedPlayer.latencyMs = nextLat;
+          }
+        }
+      }
+      this.recomputeLatencyStats();
     }
 
-    this.recomputeManagedCounts();
+    this.recomputeManagedCounts(backendPatchMap);
 
-    const sortedLatencies = this.players.map((p) => p.latencyMs).sort((a, b) => a - b);
-    const avgPlayerLat =
-      sortedLatencies.length > 0
-        ? sortedLatencies.reduce((s, v) => s + v, 0) / sortedLatencies.length
-        : 20;
-    const p50 = sortedLatencies[Math.floor(sortedLatencies.length * 0.5)] ?? avgPlayerLat;
-    const p95 = sortedLatencies[Math.floor(sortedLatencies.length * 0.95)] ?? avgPlayerLat * 1.6;
-    const p99 = sortedLatencies[Math.floor(sortedLatencies.length * 0.99)] ?? avgPlayerLat * 1.9;
+    const { avg: avgPlayerLat, p50, p95, p99 } = this.cachedLatencyStats;
     const overhead = round1(1.1 + Math.random() * 0.6);
 
     const activeCount = this.metrics.onlinePlayers;
@@ -1399,8 +1588,13 @@ export class VelocityTelemetryEngine {
     this.latencyHistory = [...this.latencyHistory.slice(-59), point];
 
     const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
-    const backendsDelta = diffBackends(prevBackends, this.backends);
-    const playersDelta = diffPlayers(prevPlayers, this.players);
+    let playersDelta: PlayersDelta | undefined;
+    if (addedPlayer || removedUuid || updatedPlayersMap.size > 0) {
+      playersDelta = {};
+      if (addedPlayer) playersDelta.added = [addedPlayer];
+      if (removedUuid) playersDelta.removed = [removedUuid];
+      if (updatedPlayersMap.size > 0) playersDelta.updated = Array.from(updatedPlayersMap.values());
+    }
 
     const tickDelta: TelemetryTickDelta = {
       uptimeSeconds: Math.floor((now - this.startedAt) / 1000),
@@ -1408,7 +1602,9 @@ export class VelocityTelemetryEngine {
       ...(this.status !== prevStatus ? { status: this.status } : {}),
       ...(this.lastProbeError !== prevLastProbeError ? { lastProbeError: this.lastProbeError } : {}),
       ...(metricsPatch ? { metrics: metricsPatch } : {}),
-      ...(backendsDelta ? { backends: backendsDelta } : {}),
+      ...(backendPatchMap.size > 0
+        ? { backends: { updated: Array.from(backendPatchMap.values()) } }
+        : {}),
       ...(playersDelta ? { players: playersDelta } : {}),
     };
 
