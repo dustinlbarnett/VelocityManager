@@ -1,0 +1,318 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type { ConfigBackupPayload } from '../src/types/velocity.ts';
+
+export interface PersistedBackendConfig {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  maxPlayers: number;
+}
+
+export interface PersistedAuthConfig {
+  username: string;
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface PersistedProxyConfig {
+  name: string;
+  host: string;
+  port: number;
+  probeIntervalMs: number;
+}
+
+export interface PersistedBridgeConfig {
+  token: string;
+  createdAt: number;
+  rotatedAt?: number;
+}
+
+export interface PersistedAppConfig {
+  auth: PersistedAuthConfig;
+  proxy: PersistedProxyConfig;
+  backends: PersistedBackendConfig[];
+  bridge?: PersistedBridgeConfig;
+  updatedAt: number;
+}
+
+export function generateBridgeToken(): string {
+  return `vm_br_${crypto.randomBytes(24).toString('base64url')}`;
+}
+
+export function maskBridgeToken(token?: string | null): string {
+  if (!token || token.length < 10) return 'Not configured';
+  return `${token.slice(0, 8)}••••••••${token.slice(-4)}`;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CONFIG_PATH = path.resolve(DATA_DIR, 'config.json');
+
+// Verify CONFIG_PATH stays strictly confined inside DATA_DIR
+if (!CONFIG_PATH.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('Configuration path escapes confined data directory');
+}
+
+export class SetupAlreadyCompletedError extends Error {
+  constructor() {
+    super('Initial setup has already been completed');
+    this.name = 'SetupAlreadyCompletedError';
+  }
+}
+
+let writeQueue: Promise<void> = Promise.resolve();
+
+function serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeQueue.then(fn, fn);
+  writeQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function isValidPersistedConfig(raw: unknown): raw is PersistedAppConfig {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Partial<PersistedAppConfig>;
+  if (
+    !obj.auth ||
+    typeof obj.auth.username !== 'string' ||
+    !obj.auth.username.trim() ||
+    typeof obj.auth.passwordHash !== 'string' ||
+    !obj.auth.passwordHash.includes(':')
+  ) {
+    return false;
+  }
+  if (
+    !obj.proxy ||
+    typeof obj.proxy.host !== 'string' ||
+    !obj.proxy.host.trim() ||
+    !Number.isInteger(obj.proxy.port)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function writeAtomicConfig(config: PersistedAppConfig): Promise<void> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const tempPath = `${CONFIG_PATH}.tmp-${crypto.randomUUID()}`;
+  const content = JSON.stringify(config, null, 2);
+  await fs.writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+  await fs.rename(tempPath, CONFIG_PATH);
+}
+
+export async function loadAppConfig(): Promise<PersistedAppConfig | null> {
+  try {
+    const raw = await fs.readFile(CONFIG_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!isValidPersistedConfig(parsed)) {
+      return null;
+    }
+    const normalized: PersistedAppConfig = {
+      ...parsed,
+      backends: Array.isArray(parsed.backends) ? parsed.backends : [],
+    };
+    if (!normalized.bridge?.token) {
+      normalized.bridge = {
+        token: generateBridgeToken(),
+        createdAt: Date.now(),
+      };
+      normalized.updatedAt = Date.now();
+      await writeAtomicConfig(normalized);
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export function createInitialConfig(config: PersistedAppConfig): Promise<PersistedAppConfig> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (existing) {
+      throw new SetupAlreadyCompletedError();
+    }
+    const withBridge: PersistedAppConfig = {
+      ...config,
+      bridge: config.bridge?.token
+        ? config.bridge
+        : {
+            token: generateBridgeToken(),
+            createdAt: Date.now(),
+          },
+    };
+    await writeAtomicConfig(withBridge);
+    return withBridge;
+  });
+}
+
+export function updatePersistedProxyAndBackends(update: {
+  proxy?: PersistedProxyConfig;
+  backends?: PersistedBackendConfig[];
+}): Promise<PersistedAppConfig | null> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (!existing) return null;
+    const next: PersistedAppConfig = {
+      ...existing,
+      proxy: update.proxy ?? existing.proxy,
+      backends: update.backends ?? existing.backends,
+      updatedAt: Date.now(),
+    };
+    await writeAtomicConfig(next);
+    return next;
+  });
+}
+
+export function rotateBridgeToken(): Promise<PersistedAppConfig | null> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (!existing) return null;
+    const now = Date.now();
+    const next: PersistedAppConfig = {
+      ...existing,
+      bridge: {
+        token: generateBridgeToken(),
+        createdAt: existing.bridge?.createdAt ?? now,
+        rotatedAt: now,
+      },
+      updatedAt: now,
+    };
+    await writeAtomicConfig(next);
+    return next;
+  });
+}
+
+export function buildConfigBackup(config: PersistedAppConfig): ConfigBackupPayload {
+  return {
+    schemaVersion: 1,
+    exportedAt: Date.now(),
+    proxy: {
+      name: config.proxy.name,
+      host: config.proxy.host,
+      port: config.proxy.port,
+      probeIntervalMs: config.proxy.probeIntervalMs,
+    },
+    backends: (config.backends || []).map((b) => ({
+      id: b.id,
+      name: b.name,
+      host: b.host,
+      port: b.port,
+      maxPlayers: b.maxPlayers,
+    })),
+  };
+}
+
+const MAX_BACKUP_BACKENDS = 100;
+
+export async function validateBackupBackends(
+  rawBackends: unknown,
+  validateHostPort: (host: string, port: number) => Promise<string>
+): Promise<PersistedBackendConfig[]> {
+  if (rawBackends === undefined || rawBackends === null) {
+    return [];
+  }
+  if (!Array.isArray(rawBackends)) {
+    throw new Error('Backup backends must be an array');
+  }
+  if (rawBackends.length > MAX_BACKUP_BACKENDS) {
+    throw new Error(`Backup cannot contain more than ${MAX_BACKUP_BACKENDS} backend nodes`);
+  }
+
+  const seenNames = new Set<string>();
+  const validated: PersistedBackendConfig[] = [];
+
+  for (let i = 0; i < rawBackends.length; i++) {
+    const item = rawBackends[i];
+    if (!item || typeof item !== 'object') {
+      throw new Error(`Invalid backend entry at index ${i}`);
+    }
+    const rawObj = item as Record<string, unknown>;
+    const rawName = typeof rawObj.name === 'string' ? rawObj.name : '';
+    const cleanName = rawName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]/g, '-')
+      .slice(0, 32);
+    if (!cleanName) {
+      throw new Error(`Backend entry at index ${i} is missing a valid name`);
+    }
+    if (seenNames.has(cleanName)) {
+      throw new Error(`Duplicate backend node name "${cleanName}" in backup`);
+    }
+    seenNames.add(cleanName);
+
+    const host = typeof rawObj.host === 'string' ? rawObj.host.trim() : '';
+    const port = Number(rawObj.port);
+    await validateHostPort(host, port);
+
+    const rawMax = Number(rawObj.maxPlayers ?? 0);
+    const maxPlayers = Number.isFinite(rawMax)
+      ? Math.min(Math.max(Math.trunc(rawMax), 0), 100_000)
+      : 0;
+
+    validated.push({
+      id: cleanName,
+      name: cleanName,
+      host,
+      port,
+      maxPlayers,
+    });
+  }
+
+  return validated;
+}
+
+export async function validateAndNormalizeBackup(
+  raw: unknown,
+  validateHostPort: (host: string, port: number) => Promise<string>
+): Promise<{
+  proxy: PersistedProxyConfig;
+  backends: PersistedBackendConfig[];
+}> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Backup file must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.schemaVersion !== undefined && obj.schemaVersion !== 1) {
+    throw new Error(`Unsupported backup schema version (${String(obj.schemaVersion)})`);
+  }
+
+  if (!obj.proxy || typeof obj.proxy !== 'object' || Array.isArray(obj.proxy)) {
+    throw new Error('Backup is missing a valid "proxy" configuration section');
+  }
+  const rawProxy = obj.proxy as Record<string, unknown>;
+  const name =
+    typeof rawProxy.name === 'string'
+      ? rawProxy.name.trim().slice(0, 64)
+      : '';
+  if (!name) {
+    throw new Error('Backup proxy configuration is missing a proxy label');
+  }
+
+  const host = typeof rawProxy.host === 'string' ? rawProxy.host.trim() : '';
+  const port = Number(rawProxy.port);
+  await validateHostPort(host, port);
+
+  const rawInterval = Number(rawProxy.probeIntervalMs ?? 5000);
+  const probeIntervalMs = Math.min(
+    Math.max(Number.isFinite(rawInterval) ? Math.trunc(rawInterval) : 5000, 5000),
+    30_000
+  );
+
+  const backends = await validateBackupBackends(obj.backends, validateHostPort);
+
+  return {
+    proxy: {
+      name,
+      host,
+      port,
+      probeIntervalMs,
+    },
+    backends,
+  };
+}

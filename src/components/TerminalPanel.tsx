@@ -6,11 +6,12 @@ interface TerminalPanelProps {
   logs: ConsoleLogEntry[];
   status: ProxyStatus;
   proxyName: string;
+  bridgeConnected: boolean;
   onRunCommand: (command: string) => Promise<unknown>;
   onClearLogs: () => Promise<unknown>;
 }
 
-const QUICK_COMMANDS = [
+const LOCAL_QUICK_COMMANDS = [
   'help',
   'glist',
   'ping',
@@ -19,13 +20,24 @@ const QUICK_COMMANDS = [
   'clear',
 ];
 
+const BRIDGE_QUICK_COMMANDS = [
+  'velocity info',
+  'velocity plugins',
+  'velocity reload',
+  'glist',
+  'ping',
+  'clear',
+];
+
 export function TerminalPanel({
   logs,
   status,
   proxyName,
+  bridgeConnected,
   onRunCommand,
   onClearLogs,
 }: TerminalPanelProps) {
+  const quickCommands = bridgeConnected ? BRIDGE_QUICK_COMMANDS : LOCAL_QUICK_COMMANDS;
   const [commandInput, setCommandInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
@@ -120,10 +132,15 @@ export function TerminalPanel({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Proxy Console & Logs</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Velocity Server Console</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Stream live Velocity console output over WebSocket and run administrative commands on{' '}
-            <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>.
+            {bridgeConnected
+              ? 'Connected directly to '
+              : 'Local diagnostics for '}
+            <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>
+            {bridgeConnected
+              ? ' via Management Bridge — run any Velocity command.'
+              : ' (pair Management Bridge under Server & Bridge to execute live Velocity console commands).'}
           </p>
         </div>
 
@@ -247,7 +264,7 @@ export function TerminalPanel({
         {/* Quick Commands Bar */}
         <div className="px-4 py-2 bg-slate-100/80 dark:bg-[#0D131F] border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-slate-500 mr-1">Quick run:</span>
-          {QUICK_COMMANDS.map((cmd) => (
+          {quickCommands.map((cmd) => (
             <button
               key={cmd}
               type="button"
@@ -272,7 +289,11 @@ export function TerminalPanel({
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder='Enter command (e.g. "help", "glist", "ping", "velocity info", "velocity plugins")'
+            placeholder={
+              bridgeConnected
+                ? 'Execute any Velocity server command (e.g. "velocity reload", "glist", "send <player> <server>")'
+                : 'Enter local diagnostic command (e.g. "help", "ping", "velocity info") — pair Bridge for full console'
+            }
             className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
           />
           <button

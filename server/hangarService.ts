@@ -440,7 +440,9 @@ export async function togglePluginEnabled(
   return { plugin: updated, allPlugins: nextList };
 }
 
-export async function uninstallPlugin(slug: string): Promise<InstalledPlugin[]> {
+export async function uninstallPlugin(
+  slug: string
+): Promise<{ removedPlugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
   const safeSlug = assertValidSlug(slug);
   const current = await readManifest();
   const target = current.find((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
@@ -453,7 +455,41 @@ export async function uninstallPlugin(slug: string): Promise<InstalledPlugin[]> 
 
   const nextList = current.filter((p) => p.slug.toLowerCase() !== safeSlug.toLowerCase());
   await writeManifest(nextList);
-  return nextList;
+  return { removedPlugin: target, allPlugins: nextList };
+}
+
+export async function readPluginBinaryForBridge(plugin: InstalledPlugin): Promise<{
+  fileName: string;
+  contentBase64: string;
+  sha256: string;
+} | null> {
+  const primary = confinePluginPath(
+    plugin.enabled ? plugin.fileName : `${plugin.fileName}.disabled`
+  );
+  const fallback = confinePluginPath(
+    plugin.enabled ? `${plugin.fileName}.disabled` : plugin.fileName
+  );
+  const target = await fs
+    .access(primary)
+    .then(() => primary)
+    .catch(() =>
+      fs
+        .access(fallback)
+        .then(() => fallback)
+        .catch(() => null)
+    );
+  if (!target) return null;
+
+  const bytes = await fs.readFile(target);
+  if (bytes.length > MAX_PLUGIN_JAR_BYTES) {
+    throw new Error(`Plugin JAR ${plugin.fileName} exceeds maximum bridge transfer size`);
+  }
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  return {
+    fileName: plugin.fileName,
+    contentBase64: bytes.toString('base64'),
+    sha256,
+  };
 }
 
 export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {

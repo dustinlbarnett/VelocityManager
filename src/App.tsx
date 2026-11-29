@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  LogOut,
   Menu,
   Moon,
   Package,
@@ -12,6 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import type { AuthStatusResponse } from './types/velocity';
 import { useVelocitySocket } from './hooks/useVelocitySocket';
 import { useTheme } from './hooks/useTheme';
 import { OverviewPanel } from './components/OverviewPanel';
@@ -20,18 +22,67 @@ import { PlayersPanel } from './components/PlayersPanel';
 import { HangarPluginsPanel } from './components/HangarPluginsPanel';
 import { ProxyConfigPanel } from './components/ProxyConfigPanel';
 import { TerminalPanel } from './components/TerminalPanel';
+import { SetupWizard } from './components/SetupWizard';
+import { LoginScreen } from './components/LoginScreen';
 
 type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
+
+  // Keep Bearer session token strictly in React memory (never persisted to web storage)
+  const [authChecking, setAuthChecking] = useState(true);
+  const [isConfigured, setIsConfigured] = useState<boolean>(true);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUsername, setAuthUsername] = useState<string | null>(null);
+  const [authCheckError, setAuthCheckError] = useState<string | null>(null);
+
+  const checkAuthStatus = useCallback(async () => {
+    setAuthCheckError(null);
+    try {
+      const res = await fetch('/api/auth/status');
+      if (!res.ok) {
+        throw new Error(`Status check failed (${res.status})`);
+      }
+      const data = (await res.json()) as AuthStatusResponse;
+      setIsConfigured(data.configured);
+      if (!data.configured) {
+        setAuthToken(null);
+        setAuthUsername(null);
+      }
+    } catch (err) {
+      setAuthCheckError(err instanceof Error ? err.message : 'Unable to reach VelocityManager server');
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  const handleUnauthorized = useCallback(() => {
+    setAuthToken(null);
+    setAuthUsername(null);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setAuthToken(null);
+    setAuthUsername(null);
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+  }, []);
+
   const {
     state,
     wsState,
     actionError,
     clearError,
+    seedState,
     probeNow,
     setMonitoringPaused,
     updateProxyConfig,
+    downloadConfigBackup,
+    restoreConfigBackup,
     addBackendNode,
     pingBackendNode,
     removeBackendNode,
@@ -43,20 +94,90 @@ export default function App() {
     sendConsoleCommand,
     clearConsoleLogs,
     checkAllUpdates,
-  } = useVelocitySocket();
+    reloadProxy,
+    shutdownProxy,
+    kickPlayer,
+    sendPlayer,
+    revealBridgeToken,
+    rotateBridgeToken,
+    downloadBridgeAsset,
+  } = useVelocitySocket({
+    token: isConfigured ? authToken : null,
+    onUnauthorized: handleUnauthorized,
+  });
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [probingNow, setProbingNow] = useState(false);
-  const { theme, toggleTheme } = useTheme();
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4 animate-pulse">
+          <div className="h-6 w-40 bg-slate-200 dark:bg-slate-800 rounded" />
+          <div className="h-4 w-64 bg-slate-200 dark:bg-slate-800 rounded" />
+          <div className="h-10 w-full bg-slate-200 dark:bg-slate-800 rounded-lg" />
+        </div>
+      </div>
+    );
+  }
+
+  if (authCheckError) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4">
+          <h1 className="text-lg font-semibold">Unable to reach server</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">{authCheckError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthChecking(true);
+              void checkAuthStatus();
+            }}
+            className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isConfigured) {
+    return (
+      <SetupWizard
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSetupComplete={({ token, username, state: initialState }) => {
+          setIsConfigured(true);
+          setAuthUsername(username);
+          setAuthToken(token);
+          seedState(initialState);
+        }}
+      />
+    );
+  }
+
+  if (!authToken) {
+    return (
+      <LoginScreen
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onLoginSuccess={({ token, username }) => {
+          setAuthUsername(username);
+          setAuthToken(token);
+        }}
+      />
+    );
+  }
 
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof Activity; count?: number }> = [
     { id: 'overview', label: 'Overview', Icon: Activity },
-    { id: 'nodes', label: 'Backend Nodes', Icon: Server, count: state?.backends.length },
+    { id: 'nodes', label: 'Backend Servers', Icon: Server, count: state?.backends.length },
     { id: 'players', label: 'Players', Icon: Users, count: state?.metrics.onlinePlayers },
     { id: 'plugins', label: 'Hangar Plugins', Icon: Package, count: state?.plugins.length },
-    { id: 'terminal', label: 'Terminal', Icon: Terminal, count: state?.logs.length },
-    { id: 'config', label: 'Proxy Target', Icon: Sliders },
+    { id: 'terminal', label: 'Console', Icon: Terminal, count: state?.logs.length },
+    { id: 'config', label: 'Server & Bridge', Icon: Sliders },
   ];
 
   const activeLabel = navItems.find((n) => n.id === activeTab)?.label ?? 'Overview';
@@ -139,14 +260,16 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-          <div className="font-medium text-slate-800 dark:text-slate-300 truncate">
-            {state?.config.name || 'Velocity Proxy'}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400 space-y-2">
+          <div className="space-y-1">
+            <div className="font-medium text-slate-800 dark:text-slate-300 truncate">
+              {state?.config.name || 'Velocity Proxy'}
+            </div>
+            <div className="font-mono tabular-nums text-slate-500 truncate">
+              {state ? `${state.config.host}:${state.config.port}` : 'Connecting...'}
+            </div>
           </div>
-          <div className="font-mono tabular-nums text-slate-500 truncate">
-            {state ? `${state.config.host}:${state.config.port}` : 'Connecting...'}
-          </div>
-          <div className="pt-1 flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
                 wsState === 'connected'
@@ -163,6 +286,29 @@ export default function App() {
                 ? 'WebSocket Connecting'
                 : 'Reconnecting Stream'}
             </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                state?.bridge.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+              }`}
+            />
+            <span>
+              {state?.bridge.connected ? 'Bridge Plugin Online' : 'Bridge Plugin Offline'}
+            </span>
+          </div>
+          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/70 flex items-center justify-between gap-2">
+            <span className="truncate font-mono text-slate-700 dark:text-slate-300">
+              {authUsername || 'admin'}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
           </div>
         </div>
       </aside>
@@ -181,7 +327,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
-              <span className="text-slate-500">Velocity Proxy</span>
+              <span className="text-slate-500">Velocity Server</span>
               <span className="text-slate-400 dark:text-slate-600">/</span>
               <span className="font-medium text-slate-900 dark:text-slate-100">{activeLabel}</span>
             </div>
@@ -221,7 +367,7 @@ export default function App() {
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${probingNow ? 'animate-spin' : ''}`} />
-              Probe Now
+              Health Check
             </button>
           </div>
         </header>
@@ -259,10 +405,13 @@ export default function App() {
               onCheckAllUpdates={checkAllUpdates}
               onUpdatePlugin={updatePlugin}
               onNavigate={(tab) => setActiveTab(tab)}
+              onRevealBridgeToken={revealBridgeToken}
+              onDownloadBridgeAsset={downloadBridgeAsset}
             />
           ) : activeTab === 'nodes' ? (
             <BackendNodesPanel
               backends={state.backends}
+              bridgeConnected={state.bridge.connected}
               onAddNode={addBackendNode}
               onPingNode={pingBackendNode}
               onRemoveNode={removeBackendNode}
@@ -271,10 +420,18 @@ export default function App() {
             <PlayersPanel
               players={state.players}
               backends={state.backends}
+              bridgeConnected={state.bridge.connected}
+              onKickPlayer={kickPlayer}
+              onSendPlayer={sendPlayer}
+              onNavigateToBridge={() => setActiveTab('config')}
             />
           ) : activeTab === 'plugins' ? (
             <HangarPluginsPanel
+              authToken={authToken}
+              onUnauthorized={handleUnauthorized}
               installedPlugins={state.plugins}
+              bridgeConnected={state.bridge.connected}
+              remotePlugins={state.bridge.remotePlugins}
               onInstallPlugin={installPlugin}
               onTogglePlugin={togglePlugin}
               onUpdatePlugin={updatePlugin}
@@ -286,6 +443,7 @@ export default function App() {
               logs={state.logs}
               status={state.status}
               proxyName={state.config.name}
+              bridgeConnected={state.bridge.connected}
               onRunCommand={sendConsoleCommand}
               onClearLogs={clearConsoleLogs}
             />
@@ -293,9 +451,17 @@ export default function App() {
             <ProxyConfigPanel
               config={state.config}
               status={state.status}
+              bridge={state.bridge}
               onUpdateConfig={updateProxyConfig}
               onProbeNow={probeNow}
               onSetMonitoringPaused={setMonitoringPaused}
+              onDownloadBackup={downloadConfigBackup}
+              onRestoreBackup={restoreConfigBackup}
+              onReloadProxy={reloadProxy}
+              onShutdownProxy={shutdownProxy}
+              onRevealBridgeToken={revealBridgeToken}
+              onRotateBridgeToken={rotateBridgeToken}
+              onDownloadBridgeAsset={downloadBridgeAsset}
             />
           )}
         </main>

@@ -66,18 +66,19 @@ Then run `velocitymanager:local` using the `docker run` command above (substitut
 
 ---
 
-## Persistent Plugin Storage (`/app/data`)
+## Persistent Storage (`/app/data`)
 
-VelocityManager stores installed Hangar plugin JARs and metadata inside `/app/data`:
+VelocityManager stores configuration, credentials, and installed Hangar plugin JARs inside `/app/data`:
 
+- `/app/data/config.json` — Admin credentials, Velocity server endpoint, registered backend servers, and bridge secret token
 - `/app/data/plugins/` — Active `.jar` and disabled `.jar.disabled` plugin files
 - `/app/data/plugins-manifest.json` — Installed plugin metadata, SHA-256 hashes, and update state
 
-Using the named Docker volume `velocitymanager_data` keeps all installed plugins intact across image updates and container replacements.
+Using the named Docker volume `velocitymanager_data` keeps your configuration and installed plugins intact across image updates and container replacements.
 
 ### Sharing a Host Velocity `plugins/` Directory (Optional)
 
-If your Velocity proxy runs directly on the Debian host and you want VelocityManager to manage its live `plugins/` folder directly, bind-mount that directory into `/app/data/plugins` and ensure UID `1000` (`node` inside the container) has write access:
+If your Velocity server runs directly on the host and you want VelocityManager to write downloaded Hangar JARs straight into its `plugins/` folder (in addition to pushing over the Management Bridge), bind-mount that directory into `/app/data/plugins` and ensure UID `1000` (`node` inside the container) has write access:
 
 ```bash
 sudo chown -R 1000:1000 /opt/velocity/plugins
@@ -87,14 +88,13 @@ Then uncomment the host bind mount in `compose.yaml` (or pass `-v /opt/velocity/
 
 ---
 
-## Connecting to a Velocity Proxy
+## Pairing Your Velocity Server
 
-In the dashboard under **Proxy Target**:
+1. Complete the **Setup Wizard** on first launch (`http://<server-ip>:3000`) to set your admin credentials and Velocity server endpoint (`host.docker.internal` if Velocity runs on the same Docker host, or your Velocity host IP/domain).
+2. Open **Overview** or **Server & Bridge** in the dashboard to download the pre-built **`velocitymanager-bridge.jar`** and your pre-filled **`config.properties`** (containing the `/bridge` WebSocket URL and `vm_br_...` secret token).
+3. Install `velocitymanager-bridge.jar` into Velocity's `plugins/` folder and place `config.properties` at `plugins/velocitymanager-bridge/config.properties`, then restart Velocity.
 
-- **Remote Velocity Proxy**: Enter the proxy's reachable hostname/IP and port (default Velocity port `25577`).
-- **Velocity Running on the Same Debian Host**: Use `host.docker.internal` as the host and port `25577` (enabled by `host.docker.internal:host-gateway` in `compose.yaml` and the `docker run` example above).
-
-*(Note: Background TCP SLP polling pauses when no browser dashboard is open and enforces a minimum 5-second interval to prevent connection throttling on monitored Velocity servers.)*
+*(Note: Optional TCP health checks pause automatically when no dashboard browser is open and enforce a minimum 5-second interval. Once `VelocityManagerBridge` connects outbound to `/bridge`, your Velocity server stays online and fully manageable even if its public game port is firewalled from the container.)*
 
 ---
 

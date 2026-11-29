@@ -123,6 +123,26 @@ export interface HangarVersionInfo {
   dependencies: { name: string; required: boolean }[];
 }
 
+export interface BridgeRemotePlugin {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  authors: string;
+}
+
+export interface BridgeStatus {
+  connected: boolean;
+  bridgeUrl: string;
+  tokenMasked: string;
+  hasPrebuiltJar: boolean;
+  connectedAt: number | null;
+  lastHeartbeatAt: number | null;
+  proxyVersion: string | null;
+  remoteServerCount: number;
+  remotePlugins: BridgeRemotePlugin[];
+}
+
 export interface VelocityDashboardState {
   config: ProxyConfig;
   status: ProxyStatus;
@@ -138,6 +158,7 @@ export interface VelocityDashboardState {
   events: ServerEvent[];
   logs: ConsoleLogEntry[];
   velocityUpdate: VelocityUpdateStatus;
+  bridge: BridgeStatus;
 }
 
 export interface VelocityUpdateStatus {
@@ -189,7 +210,46 @@ export interface TelemetryTickDelta {
   configPatch?: Partial<ProxyConfig>;
 }
 
+export interface AuthStatusResponse {
+  configured: boolean;
+  authenticated: boolean;
+  username: string | null;
+}
+
+export interface SetupTestResult {
+  reachable: boolean;
+  latencyMs: number;
+  version: string;
+  protocol: number;
+  onlinePlayers: number;
+  maxPlayers: number;
+  motd: string;
+  error?: string;
+}
+
+export interface ConfigBackupPayload {
+  schemaVersion: 1;
+  exportedAt: number;
+  proxy: {
+    name: string;
+    host: string;
+    port: number;
+    probeIntervalMs: number;
+  };
+  backends: Array<{
+    id: string;
+    name: string;
+    host: string;
+    port: number;
+    maxPlayers: number;
+  }>;
+}
+
+export type WsClientMessage = { type: 'auth'; token: string };
+
 export type WsServerMessage =
+  | { type: 'auth:ok'; username: string }
+  | { type: 'auth:error'; error: string }
   | { type: 'state:init'; payload: VelocityDashboardState }
   | { type: 'telemetry:tick'; payload: TelemetryTickDelta }
   | { type: 'proxy:status'; payload: ProxyStatusPayload }
@@ -200,4 +260,5 @@ export type WsServerMessage =
   | { type: 'event:new'; payload: ServerEvent }
   | { type: 'log:new'; payload: ConsoleLogEntry }
   | { type: 'logs:cleared'; payload?: { initialLog?: ConsoleLogEntry } }
-  | { type: 'velocityUpdate:updated'; payload: VelocityUpdateStatus };
+  | { type: 'velocityUpdate:updated'; payload: VelocityUpdateStatus }
+  | { type: 'bridge:updated'; payload: BridgeStatus };

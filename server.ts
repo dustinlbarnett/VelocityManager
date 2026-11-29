@@ -1,13 +1,21 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { WsServerMessage } from './src/types/velocity.ts';
+import type {
+  AuthStatusResponse,
+  SetupTestResult,
+  WsClientMessage,
+  WsServerMessage,
+} from './src/types/velocity.ts';
 import {
   checkAllPluginUpdates,
   getHangarProjectVersions,
   getInstalledPlugins,
   installHangarPlugin,
+  readPluginBinaryForBridge,
   searchHangarProjects,
   togglePluginEnabled,
   uninstallPlugin,
@@ -15,20 +23,93 @@ import {
 import { checkVelocityVersion } from './server/velocityUpdateService.ts';
 import { VelocityTelemetryEngine } from './server/velocityEngine.ts';
 import { RateLimitedTelemetryScheduler } from './server/telemetryScheduler.ts';
+import {
+  buildConfigBackup,
+  createInitialConfig,
+  loadAppConfig,
+  maskBridgeToken,
+  type PersistedAppConfig,
+  rotateBridgeToken,
+  SetupAlreadyCompletedError,
+  updatePersistedProxyAndBackends,
+  validateAndNormalizeBackup,
+  validateBackupBackends,
+} from './server/configStore.ts';
+import { VelocityBridgeManager } from './server/bridgeManager.ts';
+import { createZipArchive } from './server/zipBuilder.ts';
+import {
+  checkLoginRateLimit,
+  extractBearerToken,
+  hashPassword,
+  issueSessionToken,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+  verifySessionToken,
+} from './server/authService.ts';
+import { pingMinecraftServer, validateTargetHost } from './server/mcPing.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+const PREBUILT_BRIDGE_JAR_PATH = path.resolve(
+  process.cwd(),
+  'public-assets',
+  'velocitymanager-bridge.jar'
+);
+const BRIDGE_PLUGIN_SRC_DIR = path.resolve(process.cwd(), 'bridge-plugin');
+
+function resolveBridgeUrl(req?: express.Request): string {
+  const hostHeader = req?.headers['x-forwarded-host'] || req?.headers.host;
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  if (rawHost && typeof rawHost === 'string') {
+    const cleanHost = rawHost
+      .split(',')[0]
+      .trim()
+      .replace(/[^a-zA-Z0-9.:\-[\]]/g, '');
+    if (cleanHost) {
+      const protoHeader = req?.headers['x-forwarded-proto'];
+      const proto = Array.isArray(protoHeader)
+        ? protoHeader[0]
+        : protoHeader || (req?.secure ? 'https' : 'http');
+      const wsProto = String(proto).toLowerCase().includes('https') ? 'wss' : 'ws';
+      return `${wsProto}://${cleanHost}/bridge`;
+    }
+  }
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl && /^https?:\/\//i.test(appUrl)) {
+    return `${appUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}/bridge`;
+  }
+  return `ws://127.0.0.1:${PORT}/bridge`;
+}
 
 async function bootstrap() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  const initialPlugins = await getInstalledPlugins();
+  const hasPrebuiltJar = fsSync.existsSync(PREBUILT_BRIDGE_JAR_PATH);
+
+  const [initialPlugins, initialConfig] = await Promise.all([
+    getInstalledPlugins(),
+    loadAppConfig(),
+  ]);
+
+  let persistedConfig: PersistedAppConfig | null = initialConfig;
   let broadcast: (message: WsServerMessage) => void = () => undefined;
 
-  const engine = new VelocityTelemetryEngine(initialPlugins);
+  const bridgeManager = new VelocityBridgeManager();
+  const engine = new VelocityTelemetryEngine(initialPlugins, persistedConfig);
+
+  const buildCurrentBridgeStatus = (req?: express.Request) =>
+    bridgeManager.getStatusSnapshot({
+      bridgeUrl: resolveBridgeUrl(req),
+      tokenMasked: maskBridgeToken(persistedConfig?.bridge?.token),
+      hasPrebuiltJar,
+    });
+
+  engine.setBridgeStatus(buildCurrentBridgeStatus());
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
+  const wssBridge = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
     const reqPath = (request.url || '').split('?')[0];
@@ -36,16 +117,28 @@ async function bootstrap() {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
+    } else if (reqPath === '/bridge') {
+      wssBridge.handleUpgrade(request, socket, head, (ws) => {
+        wssBridge.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
     }
   });
 
+  interface HeartbeatSocket extends WebSocket {
+    isAlive?: boolean;
+    authenticated?: boolean;
+    authTimer?: NodeJS.Timeout | null;
+  }
+
   broadcast = (message: WsServerMessage): void => {
-    if (wss.clients.size === 0) return;
     let raw: string | null = null;
     for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
+      const sock = client as HeartbeatSocket;
+      if (sock.authenticated && sock.readyState === WebSocket.OPEN) {
         if (raw === null) raw = JSON.stringify(message);
-        client.send(raw);
+        sock.send(raw);
       }
     }
   };
@@ -56,15 +149,45 @@ async function bootstrap() {
     }
   }
 
-  interface HeartbeatSocket extends WebSocket {
-    isAlive?: boolean;
-  }
+  bridgeManager.attachWebSocketServer(wssBridge, {
+    getExpectedToken: () => persistedConfig?.bridge?.token ?? null,
+    getProxyName: () => engine.getState().config.name,
+    onConnectionChanged: () => {
+      const { messages } = engine.setBridgeStatus(buildCurrentBridgeStatus());
+      broadcastAll(messages);
+    },
+    onSnapshot: (snapshot) => {
+      const { messages, backendsChanged } = engine.applyBridgeSnapshot(snapshot);
+      broadcastAll(messages);
+      if (backendsChanged && persistedConfig) {
+        void updatePersistedProxyAndBackends({
+          backends: engine.getPersistedSnapshot().backends,
+        }).then((updated) => {
+          if (updated) persistedConfig = updated;
+        });
+      }
+    },
+    onPlayersUpdate: (payload) => {
+      const messages = engine.applyBridgePlayers(payload);
+      broadcastAll(messages);
+    },
+    onLog: (log) => {
+      const entry = engine.addLog(
+        log.level || 'INFO',
+        String(log.source || 'Velocity').slice(0, 32),
+        String(log.message || '').slice(0, 1000)
+      );
+      broadcast({ type: 'log:new', payload: entry });
+    },
+  });
 
-  const hasActiveClients = (excluding?: WebSocket): boolean => {
+  const hasAuthenticatedClients = (excluding?: WebSocket): boolean => {
     for (const client of wss.clients) {
+      const sock = client as HeartbeatSocket;
       if (
-        client !== excluding &&
-        (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING)
+        sock !== excluding &&
+        sock.authenticated &&
+        (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING)
       ) {
         return true;
       }
@@ -73,14 +196,15 @@ async function bootstrap() {
   };
 
   // Rate-limited recursive scheduler pushing real TCP SLP telemetry deltas;
-  // pauses automatically when no dashboard clients are connected.
+  // pauses automatically when no authenticated dashboard clients are connected.
   const telemetryScheduler = new RateLimitedTelemetryScheduler({
     intervalMs: engine.getProbeIntervalMs(),
     minIntervalMs: 5_000,
     onTick: async () => {
+      if (!engine.isConfigured()) return;
       const prevVersion = engine.getCurrentVersion();
       const tick = await engine.tick();
-      if (wss.clients.size > 0) {
+      if (hasAuthenticatedClients()) {
         broadcast({
           type: 'telemetry:tick',
           payload: tick.tickDelta,
@@ -109,27 +233,86 @@ async function bootstrap() {
 
   telemetryScheduler.start({ paused: true });
 
+  const runBackgroundUpdateChecks = () => {
+    Promise.all([
+      checkVelocityVersion(engine.getCurrentVersion()),
+      checkAllPluginUpdates().catch(() => initialPlugins),
+    ])
+      .then(([velStatus, updatedPlugins]) => {
+        engine.setVelocityUpdate(velStatus);
+        const pluginsDelta = engine.setPlugins(updatedPlugins);
+        broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
+        if (pluginsDelta) {
+          broadcast({ type: 'plugins:delta', payload: pluginsDelta });
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  if (persistedConfig) {
+    runBackgroundUpdateChecks();
+  }
+
   wss.on('connection', (ws: HeartbeatSocket) => {
-    const wasIdle = !hasActiveClients(ws);
     ws.isAlive = true;
+    ws.authenticated = false;
+
+    ws.authTimer = setTimeout(() => {
+      ws.authTimer = null;
+      if (!ws.authenticated) {
+        ws.send(JSON.stringify({ type: 'auth:error', error: 'Authentication timeout' }));
+        ws.close(4001, 'Unauthorized');
+      }
+    }, 5_000);
+
     ws.on('pong', () => {
       ws.isAlive = true;
     });
-    ws.on('close', () => {
-      if (!hasActiveClients(ws)) {
-        telemetryScheduler.pause();
+
+    ws.on('message', (data) => {
+      if (ws.authenticated) return;
+      try {
+        const msg = JSON.parse(data.toString('utf8')) as Partial<WsClientMessage>;
+        if (msg?.type !== 'auth' || typeof msg.token !== 'string') {
+          ws.send(JSON.stringify({ type: 'auth:error', error: 'Authentication required' }));
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        const session = verifySessionToken(msg.token);
+        if (!session || !persistedConfig || session.username !== persistedConfig.auth.username) {
+          ws.send(JSON.stringify({ type: 'auth:error', error: 'Invalid or expired session' }));
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+
+        const wasIdle = !hasAuthenticatedClients(ws);
+        ws.authenticated = true;
+        if (ws.authTimer) {
+          clearTimeout(ws.authTimer);
+          ws.authTimer = null;
+        }
+
+        ws.send(JSON.stringify({ type: 'auth:ok', username: session.username } satisfies WsServerMessage));
+        ws.send(JSON.stringify({ type: 'state:init', payload: engine.getState() } satisfies WsServerMessage));
+
+        if (wasIdle && engine.isConfigured() && engine.getState().status !== 'paused') {
+          void telemetryScheduler.resume(true);
+        }
+      } catch {
+        ws.send(JSON.stringify({ type: 'auth:error', error: 'Invalid auth payload' }));
+        ws.close(4001, 'Unauthorized');
       }
     });
 
-    const initPayload: WsServerMessage = {
-      type: 'state:init',
-      payload: engine.getState(),
-    };
-    ws.send(JSON.stringify(initPayload));
-
-    if (wasIdle && engine.getState().status !== 'paused') {
-      void telemetryScheduler.resume(true);
-    }
+    ws.on('close', () => {
+      if (ws.authTimer) {
+        clearTimeout(ws.authTimer);
+        ws.authTimer = null;
+      }
+      if (!hasAuthenticatedClients(ws)) {
+        telemetryScheduler.pause();
+      }
+    });
   });
 
   // Reap stale/half-open WebSocket connections via recursive 30s timeout
@@ -151,7 +334,7 @@ async function bootstrap() {
           sock.ping();
         }
       }
-      if (!hasActiveClients()) {
+      if (!hasAuthenticatedClients()) {
         telemetryScheduler.pause();
       }
       scheduleHeartbeat();
@@ -167,32 +350,186 @@ async function bootstrap() {
     }
   });
 
-  // Run initial background check against PaperMC Fill v3 and Hangar API
-  Promise.all([
-    checkVelocityVersion(engine.getCurrentVersion()),
-    checkAllPluginUpdates().catch(() => initialPlugins),
-  ])
-    .then(([velStatus, updatedPlugins]) => {
-      engine.setVelocityUpdate(velStatus);
-      const pluginsDelta = engine.setPlugins(updatedPlugins);
-      broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
-      if (pluginsDelta) {
-        broadcast({ type: 'plugins:delta', payload: pluginsDelta });
-      }
-    })
-    .catch(() => undefined);
+  const getAuthenticatedUser = (req: express.Request): string | null => {
+    if (!persistedConfig) return null;
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) return null;
+    const session = verifySessionToken(token);
+    if (!session || session.username !== persistedConfig.auth.username) {
+      return null;
+    }
+    return session.username;
+  };
 
-  // Health & full snapshot
+  const requireAuth: express.RequestHandler = (req, res, next) => {
+    if (!persistedConfig) {
+      res.status(409).json({ error: 'Initial setup required' });
+      return;
+    }
+    const username = getAuthenticatedUser(req);
+    if (!username) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    res.locals.authUser = username;
+    next();
+  };
+
+  // Public health & auth/setup inspection
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, clients: wss.clients.size });
+    res.json({ ok: true });
   });
 
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/auth/status', (req, res) => {
+    const configured = Boolean(persistedConfig);
+    const username = configured ? getAuthenticatedUser(req) : null;
+    const payload: AuthStatusResponse = {
+      configured,
+      authenticated: Boolean(username),
+      username,
+    };
+    res.json(payload);
+  });
+
+  // First-run setup routes (locked once initial setup completes)
+  app.post('/api/setup/test-connection', async (req, res) => {
+    if (persistedConfig) {
+      res.status(409).json({ error: 'Initial setup has already been completed' });
+      return;
+    }
+    try {
+      const host = String(req.body?.host || '').trim();
+      const port = Number(req.body?.port || 25577);
+      await validateTargetHost(host, port);
+      const probe = await pingMinecraftServer(host, port, 4000);
+      const result: SetupTestResult = {
+        reachable: probe.online,
+        latencyMs: probe.latencyMs,
+        version: probe.version,
+        protocol: probe.protocol,
+        onlinePlayers: probe.onlinePlayers,
+        maxPlayers: probe.maxPlayers,
+        motd: probe.motd,
+        error: probe.error,
+      };
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid Velocity target host or port',
+      });
+    }
+  });
+
+  app.post('/api/setup/complete', async (req, res) => {
+    if (persistedConfig) {
+      res.status(409).json({ error: 'Initial setup has already been completed' });
+      return;
+    }
+
+    try {
+      const username = validateUsername(req.body?.username);
+      const password = validatePassword(req.body?.password);
+      const name = String(req.body?.name || 'velocity-proxy').trim().slice(0, 64) || 'velocity-proxy';
+      const host = String(req.body?.host || '').trim();
+      const port = Number(req.body?.port || 25577);
+      const requestedInterval = Number(req.body?.probeIntervalMs || 5000);
+      const probeIntervalMs = Math.min(
+        Math.max(Number.isFinite(requestedInterval) ? requestedInterval : 5000, 5000),
+        30000
+      );
+
+      await validateTargetHost(host, port);
+      const backends = await validateBackupBackends(req.body?.backends, validateTargetHost);
+      const passwordHash = await hashPassword(password);
+
+      const newConfig: PersistedAppConfig = {
+        auth: {
+          username,
+          passwordHash,
+          createdAt: Date.now(),
+        },
+        proxy: {
+          name,
+          host,
+          port,
+          probeIntervalMs,
+        },
+        backends,
+        updatedAt: Date.now(),
+      };
+
+      persistedConfig = await createInitialConfig(newConfig);
+      engine.applyInitialSetup(newConfig.proxy, newConfig.backends);
+      engine.setBridgeStatus(buildCurrentBridgeStatus(req));
+      telemetryScheduler.configure({
+        intervalMs: newConfig.proxy.probeIntervalMs,
+        minIntervalMs: 5_000,
+      });
+
+      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
+      runBackgroundUpdateChecks();
+
+      const token = issueSessionToken(username);
+      res.status(201).json({
+        ok: true,
+        token,
+        username,
+        state: engine.getState(),
+      });
+    } catch (err) {
+      if (err instanceof SetupAlreadyCompletedError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to complete setup',
+      });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    if (!persistedConfig) {
+      res.status(409).json({ error: 'Initial setup required' });
+      return;
+    }
+
+    const clientKey = req.ip || 'unknown';
+    if (!checkLoginRateLimit(clientKey)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!username || !password) {
+      res.status(400).json({ error: 'Username and password are required' });
+      return;
+    }
+
+    const validPassword = await verifyPassword(password, persistedConfig.auth.passwordHash);
+    if (username !== persistedConfig.auth.username || !validPassword) {
+      res.status(401).json({ error: 'Invalid username or password' });
+      return;
+    }
+
+    const token = issueSessionToken(persistedConfig.auth.username);
+    res.json({
+      ok: true,
+      token,
+      username: persistedConfig.auth.username,
+    });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Protected state & telemetry endpoints
+  app.get('/api/state', requireAuth, (_req, res) => {
     res.json(engine.getState());
   });
 
-  // On-demand SLP probe & monitoring pause/resume
-  app.post('/api/proxy/probe', async (_req, res) => {
+  app.post('/api/proxy/probe', requireAuth, async (_req, res) => {
     try {
       await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
       res.json({ ok: true, state: engine.getState() });
@@ -203,19 +540,19 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/proxy/monitoring', async (req, res) => {
+  app.post('/api/proxy/monitoring', requireAuth, async (req, res) => {
     const paused = Boolean(req.body?.paused);
     const { messages } = engine.setMonitoringPaused(paused);
     broadcastAll(messages);
     if (paused) {
       telemetryScheduler.pause();
-    } else if (hasActiveClients()) {
+    } else if (hasAuthenticatedClients()) {
       await telemetryScheduler.resume(true);
     }
     res.json({ ok: true, state: engine.getState() });
   });
 
-  app.post('/api/updates/check', async (_req, res) => {
+  app.post('/api/updates/check', requireAuth, async (_req, res) => {
     try {
       const currentVersion = engine.getCurrentVersion();
       const [velStatus, allPlugins] = await Promise.all([
@@ -253,9 +590,12 @@ async function bootstrap() {
     }
   });
 
-  app.put('/api/proxy/config', async (req, res) => {
+  app.put('/api/proxy/config', requireAuth, async (req, res) => {
     try {
       const { config: updated, targetChanged, messages } = await engine.updateConfig(req.body || {});
+      persistedConfig =
+        (await updatePersistedProxyAndBackends({ proxy: engine.getPersistedSnapshot().proxy })) ??
+        persistedConfig;
 
       telemetryScheduler.configure({
         intervalMs: updated.probeIntervalMs,
@@ -263,7 +603,7 @@ async function bootstrap() {
       });
 
       broadcastAll(messages);
-      if (hasActiveClients()) {
+      if (hasAuthenticatedClients()) {
         await telemetryScheduler.resume(targetChanged);
       } else if (targetChanged) {
         await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
@@ -274,8 +614,288 @@ async function bootstrap() {
     }
   });
 
+  app.get('/api/config/backup', requireAuth, (_req, res) => {
+    if (!persistedConfig) {
+      res.status(409).json({ error: 'Initial setup required' });
+      return;
+    }
+    const backup = buildConfigBackup(persistedConfig);
+    const dateSlug = new Date(backup.exportedAt).toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="velocitymanager-backup-${dateSlug}.json"`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(backup, null, 2));
+  });
+
+  app.post('/api/config/restore', requireAuth, async (req, res) => {
+    try {
+      const normalized = await validateAndNormalizeBackup(req.body, validateTargetHost);
+      const updatedConfig = await updatePersistedProxyAndBackends({
+        proxy: normalized.proxy,
+        backends: normalized.backends,
+      });
+      if (!updatedConfig) {
+        res.status(409).json({ error: 'Initial setup required' });
+        return;
+      }
+      persistedConfig = updatedConfig;
+
+      const { messages } = engine.applyRestoredConfig(normalized);
+      telemetryScheduler.configure({
+        intervalMs: normalized.proxy.probeIntervalMs,
+        minIntervalMs: 5_000,
+      });
+
+      broadcastAll(messages);
+      if (hasAuthenticatedClients()) {
+        await telemetryScheduler.resume(true);
+      } else {
+        await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
+      }
+
+      res.json({
+        ok: true,
+        state: engine.getState(),
+        restoredBackends: normalized.backends.length,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid configuration backup file',
+      });
+    }
+  });
+
+  // Velocity Management Bridge endpoints
+  app.get('/api/bridge/status', requireAuth, (req, res) => {
+    const status = buildCurrentBridgeStatus(req);
+    engine.setBridgeStatus(status);
+    res.json(status);
+  });
+
+  app.post('/api/bridge/token', requireAuth, (req, res) => {
+    if (!persistedConfig?.bridge?.token) {
+      res.status(404).json({ error: 'Bridge token is not initialized' });
+      return;
+    }
+    res.json({
+      token: persistedConfig.bridge.token,
+      bridgeUrl: resolveBridgeUrl(req),
+    });
+  });
+
+  app.post('/api/bridge/rotate-token', requireAuth, async (req, res) => {
+    const updated = await rotateBridgeToken();
+    if (!updated) {
+      res.status(409).json({ error: 'Initial setup required' });
+      return;
+    }
+    persistedConfig = updated;
+    bridgeManager.disconnectActive('Bridge token rotated by administrator');
+    const status = buildCurrentBridgeStatus(req);
+    const { messages } = engine.setBridgeStatus(status);
+    const evt = engine.addEvent('proxy', 'warning', 'Rotated Velocity Management Bridge secret token');
+    broadcastAll(messages);
+    broadcast({ type: 'event:new', payload: evt });
+    const latestLog = engine.getLatestLog();
+    if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+    res.json({
+      ok: true,
+      bridge: status,
+      token: updated.bridge?.token,
+      bridgeUrl: resolveBridgeUrl(req),
+    });
+  });
+
+  app.get('/api/bridge/plugin/jar', requireAuth, async (_req, res) => {
+    if (!hasPrebuiltJar) {
+      res.status(404).json({
+        error:
+          'Prebuilt plugin JAR is not included in dev mode; use Download Maven Kit (.zip) instead.',
+      });
+      return;
+    }
+    res.download(PREBUILT_BRIDGE_JAR_PATH, 'velocitymanager-bridge.jar');
+  });
+
+  app.get('/api/bridge/plugin/config', requireAuth, (req, res) => {
+    const token = persistedConfig?.bridge?.token || '';
+    const bridgeUrl = resolveBridgeUrl(req);
+    const content = [
+      '# VelocityManagerBridge configuration',
+      '# Place inside: plugins/velocitymanager-bridge/config.properties',
+      `bridge-url=${bridgeUrl}`,
+      `bridge-token=${token}`,
+      '',
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="config.properties"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(content);
+  });
+
+  app.get('/api/bridge/plugin/bundle', requireAuth, async (req, res) => {
+    try {
+      const token = persistedConfig?.bridge?.token || '';
+      const bridgeUrl = resolveBridgeUrl(req);
+      const [pomXml, readmeMd, javaSource] = await Promise.all([
+        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8'),
+        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8'),
+        fs.readFile(
+          path.join(
+            BRIDGE_PLUGIN_SRC_DIR,
+            'src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java'
+          ),
+          'utf8'
+        ),
+      ]);
+
+      const configProps = [
+        '# VelocityManagerBridge configuration',
+        '# Copy to plugins/velocitymanager-bridge/config.properties on your Velocity host',
+        `bridge-url=${bridgeUrl}`,
+        `bridge-token=${token}`,
+        '',
+      ].join('\n');
+
+      const entries: Array<{ name: string; content: string | Buffer }> = [
+        { name: 'velocitymanager-bridge/pom.xml', content: pomXml },
+        { name: 'velocitymanager-bridge/README.md', content: readmeMd },
+        {
+          name: 'velocitymanager-bridge/src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java',
+          content: javaSource,
+        },
+        { name: 'velocitymanager-bridge/config.properties', content: configProps },
+      ];
+
+      if (hasPrebuiltJar) {
+        const jarBuf = await fs.readFile(PREBUILT_BRIDGE_JAR_PATH);
+        entries.push({
+          name: 'velocitymanager-bridge/velocitymanager-bridge.jar',
+          content: jarBuf,
+        });
+      }
+
+      const zipBuf = createZipArchive(entries);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="velocitymanager-bridge-kit.zip"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to package bridge plugin bundle',
+      });
+    }
+  });
+
+  // Live Proxy Lifecycle & Player Management (via Velocity Bridge)
+  app.post('/api/proxy/reload', requireAuth, async (_req, res) => {
+    try {
+      const result = await bridgeManager.callRpc('proxy.reload');
+      const evt = engine.addEvent(
+        'proxy',
+        result.ok ? 'success' : 'error',
+        result.message || 'Sent reload command to Velocity proxy'
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json(result);
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Failed to reload proxy' });
+    }
+  });
+
+  app.post('/api/proxy/shutdown', requireAuth, async (req, res) => {
+    try {
+      const reason =
+        typeof req.body?.reason === 'string'
+          ? req.body.reason.replace(/[\r\n\0]/g, ' ').trim().slice(0, 200)
+          : '';
+      const result = await bridgeManager.callRpc('proxy.shutdown', { reason });
+      const evt = engine.addEvent(
+        'proxy',
+        'warning',
+        result.message || 'Sent graceful shutdown command to Velocity proxy'
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json(result);
+    } catch (err) {
+      res.status(409).json({
+        error: err instanceof Error ? err.message : 'Failed to shut down Velocity proxy',
+      });
+    }
+  });
+
+  app.post('/api/players/:username/kick', requireAuth, async (req, res) => {
+    const username = req.params.username.trim();
+    if (!/^[a-zA-Z0-9_]{1,16}$/.test(username)) {
+      res.status(400).json({ error: 'Invalid player username' });
+      return;
+    }
+    const reason =
+      typeof req.body?.reason === 'string'
+        ? req.body.reason.replace(/[\r\n\0]/g, ' ').trim().slice(0, 240)
+        : '';
+    const uuid = typeof req.body?.uuid === 'string' ? req.body.uuid.trim() : undefined;
+    try {
+      const result = await bridgeManager.callRpc('player.kick', { username, uuid, reason });
+      if (!result.ok) {
+        res.status(400).json({ error: result.message || `Unable to kick ${username}` });
+        return;
+      }
+      const evt = engine.addEvent('player', 'warning', result.message || `Kicked ${username}`);
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json(result);
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Bridge unavailable' });
+    }
+  });
+
+  app.post('/api/players/:username/send', requireAuth, async (req, res) => {
+    const username = req.params.username.trim();
+    const serverName = typeof req.body?.server === 'string' ? req.body.server.trim() : '';
+    const uuid = typeof req.body?.uuid === 'string' ? req.body.uuid.trim() : undefined;
+    if (!/^[a-zA-Z0-9_]{1,16}$/.test(username)) {
+      res.status(400).json({ error: 'Invalid player username' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(serverName)) {
+      res.status(400).json({ error: 'Invalid destination backend server name' });
+      return;
+    }
+    try {
+      const result = await bridgeManager.callRpc('player.send', {
+        username,
+        uuid,
+        server: serverName,
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.message || `Unable to transfer ${username}` });
+        return;
+      }
+      const evt = engine.addEvent(
+        'player',
+        'info',
+        result.message || `Transferred ${username} to ${serverName}`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json(result);
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Bridge unavailable' });
+    }
+  });
+
   // Backend servers management
-  app.post('/api/backends', async (req, res) => {
+  app.post('/api/backends', requireAuth, async (req, res) => {
     try {
       const { node, messages } = await engine.addBackendServer({
         name: String(req.body?.name || ''),
@@ -283,6 +903,21 @@ async function bootstrap() {
         port: Number(req.body?.port || 25565),
         maxPlayers: Number(req.body?.maxPlayers || 0),
       });
+      persistedConfig =
+        (await updatePersistedProxyAndBackends({
+          backends: engine.getPersistedSnapshot().backends,
+        })) ?? persistedConfig;
+
+      if (bridgeManager.isConnected()) {
+        await bridgeManager
+          .callRpc('server.register', {
+            name: node.name,
+            host: node.host,
+            port: node.port,
+          })
+          .catch(() => undefined);
+      }
+
       broadcastAll(messages);
       res.status(201).json({ ok: true, node });
     } catch (err) {
@@ -290,7 +925,7 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/backends/:id/ping', async (req, res) => {
+  app.post('/api/backends/:id/ping', requireAuth, async (req, res) => {
     try {
       const { node, messages } = await engine.pingBackendServer(req.params.id);
       broadcastAll(messages);
@@ -300,9 +935,21 @@ async function bootstrap() {
     }
   });
 
-  app.delete('/api/backends/:id', (req, res) => {
+  app.delete('/api/backends/:id', requireAuth, async (req, res) => {
     try {
+      const target = engine.getState().backends.find((b) => b.id === req.params.id);
       const { messages } = engine.removeBackendServer(req.params.id);
+      persistedConfig =
+        (await updatePersistedProxyAndBackends({
+          backends: engine.getPersistedSnapshot().backends,
+        })) ?? persistedConfig;
+
+      if (target && bridgeManager.isConnected()) {
+        await bridgeManager
+          .callRpc('server.unregister', { name: target.name })
+          .catch(() => undefined);
+      }
+
       broadcastAll(messages);
       res.json({ ok: true });
     } catch (err) {
@@ -311,10 +958,12 @@ async function bootstrap() {
   });
 
   // Velocity Console / Terminal commands & log management
-  app.post('/api/console/command', async (req, res) => {
+  app.post('/api/console/command', requireAuth, async (req, res) => {
     try {
       const command = String(req.body?.command || '');
-      const result = await engine.executeCommand(command);
+      const result = await engine.executeCommand(command, (cmd) =>
+        bridgeManager.callRpc('command.execute', { command: cmd })
+      );
       broadcastAll(result.incrementalMessages);
       res.json({ ok: true, logs: result.outputLogs });
     } catch (err) {
@@ -324,14 +973,14 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/console/clear', (_req, res) => {
+  app.post('/api/console/clear', requireAuth, (_req, res) => {
     const initialLog = engine.clearLogs();
     broadcast({ type: 'logs:cleared', payload: { initialLog } });
     res.json({ ok: true });
   });
 
   // Hangar API v1 live proxy endpoints
-  app.get('/api/hangar/projects', async (req, res) => {
+  app.get('/api/hangar/projects', requireAuth, async (req, res) => {
     try {
       const data = await searchHangarProjects({
         q: typeof req.query.q === 'string' ? req.query.q : undefined,
@@ -348,7 +997,7 @@ async function bootstrap() {
     }
   });
 
-  app.get('/api/hangar/projects/:slug/versions', async (req, res) => {
+  app.get('/api/hangar/projects/:slug/versions', requireAuth, async (req, res) => {
     try {
       const versions = await getHangarProjectVersions(req.params.slug, 15);
       res.json({ versions });
@@ -359,23 +1008,42 @@ async function bootstrap() {
     }
   });
 
-  // Installed plugins lifecycle
-  app.post('/api/plugins/install', async (req, res) => {
+  // Installed plugins lifecycle (local storage + live bridge push to Velocity plugins/)
+  app.post('/api/plugins/install', requireAuth, async (req, res) => {
     try {
       const slug = String(req.body?.slug || '');
       const version = req.body?.version ? String(req.body.version) : undefined;
       const { plugin, allPlugins } = await installHangarPlugin(slug, version);
       const pluginsDelta = engine.setPlugins(allPlugins);
+
+      let syncedToProxy = false;
+      if (bridgeManager.isConnected()) {
+        const binary = await readPluginBinaryForBridge(plugin);
+        if (binary) {
+          const rpcRes = await bridgeManager
+            .callRpc('plugin.install', binary, 30_000)
+            .catch(() => ({ ok: false }));
+          syncedToProxy = rpcRes.ok;
+          if (rpcRes.ok && !plugin.enabled) {
+            await bridgeManager
+              .callRpc('plugin.toggle', { fileName: plugin.fileName, enabled: false })
+              .catch(() => undefined);
+          }
+        }
+      }
+
       const evt = engine.addEvent(
         'plugin',
         'success',
-        `Installed ${plugin.name} v${plugin.installedVersion} from Hangar (${plugin.fileName})`
+        `Installed ${plugin.name} v${plugin.installedVersion} from Hangar (${plugin.fileName})${
+          syncedToProxy ? ' · synced to Velocity proxy' : ''
+        }`
       );
       if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
-      res.status(201).json({ ok: true, plugin, plugins: allPlugins });
+      res.status(201).json({ ok: true, plugin, plugins: allPlugins, syncedToProxy });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to install Hangar plugin',
@@ -383,21 +1051,32 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/plugins/:slug/toggle', async (req, res) => {
+  app.post('/api/plugins/:slug/toggle', requireAuth, async (req, res) => {
     try {
       const enabled = Boolean(req.body?.enabled);
       const { plugin, allPlugins } = await togglePluginEnabled(req.params.slug, enabled);
       const pluginsDelta = engine.setPlugins(allPlugins);
+
+      let syncedToProxy = false;
+      if (bridgeManager.isConnected()) {
+        const rpcRes = await bridgeManager
+          .callRpc('plugin.toggle', { fileName: plugin.fileName, enabled })
+          .catch(() => ({ ok: false }));
+        syncedToProxy = rpcRes.ok;
+      }
+
       const evt = engine.addEvent(
         'plugin',
         'info',
-        `${enabled ? 'Enabled' : 'Disabled'} plugin ${plugin.name} (${plugin.fileName}${enabled ? '' : '.disabled'})`
+        `${enabled ? 'Enabled' : 'Disabled'} plugin ${plugin.name} (${plugin.fileName}${
+          enabled ? '' : '.disabled'
+        })${syncedToProxy ? ' · synced to Velocity proxy' : ''}`
       );
       if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
-      res.json({ ok: true, plugin, plugins: allPlugins });
+      res.json({ ok: true, plugin, plugins: allPlugins, syncedToProxy });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to toggle plugin',
@@ -405,20 +1084,34 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/plugins/:slug/update', async (req, res) => {
+  app.post('/api/plugins/:slug/update', requireAuth, async (req, res) => {
     try {
       const { plugin, allPlugins } = await installHangarPlugin(req.params.slug);
       const pluginsDelta = engine.setPlugins(allPlugins);
+
+      let syncedToProxy = false;
+      if (bridgeManager.isConnected()) {
+        const binary = await readPluginBinaryForBridge(plugin);
+        if (binary) {
+          const rpcRes = await bridgeManager
+            .callRpc('plugin.install', binary, 30_000)
+            .catch(() => ({ ok: false }));
+          syncedToProxy = rpcRes.ok;
+        }
+      }
+
       const evt = engine.addEvent(
         'plugin',
         'success',
-        `Updated ${plugin.name} to v${plugin.installedVersion} from Hangar`
+        `Updated ${plugin.name} to v${plugin.installedVersion} from Hangar${
+          syncedToProxy ? ' · synced to Velocity proxy' : ''
+        }`
       );
       if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
-      res.json({ ok: true, plugin, plugins: allPlugins });
+      res.json({ ok: true, plugin, plugins: allPlugins, syncedToProxy });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to update plugin',
@@ -426,7 +1119,7 @@ async function bootstrap() {
     }
   });
 
-  app.post('/api/plugins/check-updates', async (_req, res) => {
+  app.post('/api/plugins/check-updates', requireAuth, async (_req, res) => {
     try {
       const allPlugins = await checkAllPluginUpdates();
       const pluginsDelta = engine.setPlugins(allPlugins);
@@ -448,16 +1141,31 @@ async function bootstrap() {
     }
   });
 
-  app.delete('/api/plugins/:slug', async (req, res) => {
+  app.delete('/api/plugins/:slug', requireAuth, async (req, res) => {
     try {
-      const allPlugins = await uninstallPlugin(req.params.slug);
+      const { removedPlugin, allPlugins } = await uninstallPlugin(req.params.slug);
       const pluginsDelta = engine.setPlugins(allPlugins);
-      const evt = engine.addEvent('plugin', 'warning', `Uninstalled plugin ${req.params.slug}`);
+
+      let syncedToProxy = false;
+      if (bridgeManager.isConnected()) {
+        const rpcRes = await bridgeManager
+          .callRpc('plugin.uninstall', { fileName: removedPlugin.fileName })
+          .catch(() => ({ ok: false }));
+        syncedToProxy = rpcRes.ok;
+      }
+
+      const evt = engine.addEvent(
+        'plugin',
+        'warning',
+        `Uninstalled plugin ${req.params.slug}${
+          syncedToProxy ? ' · removed from Velocity proxy' : ''
+        }`
+      );
       if (pluginsDelta) broadcast({ type: 'plugins:delta', payload: pluginsDelta });
       broadcast({ type: 'event:new', payload: evt });
       const latestLog = engine.getLatestLog();
       if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
-      res.json({ ok: true, plugins: allPlugins });
+      res.json({ ok: true, plugins: allPlugins, syncedToProxy });
     } catch (err) {
       res.status(404).json({
         error: err instanceof Error ? err.message : 'Plugin not found',
@@ -492,6 +1200,7 @@ async function bootstrap() {
 
   const shutdown = () => {
     telemetryScheduler.stop();
+    bridgeManager.dispose();
     heartbeatStopped = true;
     if (heartbeatTimer) {
       clearTimeout(heartbeatTimer);
@@ -502,6 +1211,7 @@ async function bootstrap() {
       client.close(1001, 'Server shutting down');
     }
     wss.close();
+    wssBridge.close();
     const forceTimer = setTimeout(() => process.exit(0), 3000);
     forceTimer.unref();
     server.close(() => {

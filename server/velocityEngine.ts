@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   BackendServer,
+  BridgeStatus,
   ConnectedPlayer,
   ConsoleLogEntry,
   ConsoleLogLevel,
@@ -17,6 +18,16 @@ import type {
   VelocityUpdateStatus,
   WsServerMessage,
 } from '../src/types/velocity.ts';
+import type {
+  BridgePlayerPayload,
+  BridgeRpcResponse,
+  BridgeSnapshotPayload,
+} from './bridgeManager.ts';
+import type {
+  PersistedAppConfig,
+  PersistedBackendConfig,
+  PersistedProxyConfig,
+} from './configStore.ts';
 import { pingMinecraftServer, validateTargetHost } from './mcPing.ts';
 
 function round1(val: number): number {
@@ -98,6 +109,18 @@ export class VelocityTelemetryEngine {
     error: null,
   };
 
+  private bridge: BridgeStatus = {
+    connected: false,
+    bridgeUrl: '',
+    tokenMasked: 'Not configured',
+    hasPrebuiltJar: false,
+    connectedAt: null,
+    lastHeartbeatAt: null,
+    proxyVersion: null,
+    remoteServerCount: 0,
+    remotePlugins: [],
+  };
+
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();
   private backendByName = new Map<string, BackendServer>();
@@ -122,14 +145,202 @@ export class VelocityTelemetryEngine {
   };
 
   private lastPlayersSyncAt = 0;
+  private configured = false;
 
   private static readonly MIN_PROXY_PROBE_INTERVAL_MS = 5_000;
   private static readonly MAX_PROXY_PROBE_INTERVAL_MS = 30_000;
   private static readonly BACKEND_PROBE_INTERVAL_MS = 10_000;
   private static readonly PLAYER_ROSTER_SYNC_INTERVAL_MS = 10_000;
 
-  constructor(initialPlugins: InstalledPlugin[] = []) {
+  constructor(initialPlugins: InstalledPlugin[] = [], initialConfig?: PersistedAppConfig | null) {
     this.plugins = initialPlugins;
+    if (initialConfig) {
+      this.configured = true;
+      this.config = {
+        name: initialConfig.proxy.name || 'velocity-proxy',
+        host: initialConfig.proxy.host,
+        port: initialConfig.proxy.port,
+        motd: '',
+        version: '',
+        maxPlayers: 0,
+        probeIntervalMs: Math.min(
+          Math.max(
+            initialConfig.proxy.probeIntervalMs || VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS,
+            VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS
+          ),
+          VelocityTelemetryEngine.MAX_PROXY_PROBE_INTERVAL_MS
+        ),
+      };
+      this.backends = (initialConfig.backends || []).map((b) => ({
+        id: b.id,
+        name: b.name,
+        host: b.host,
+        port: b.port,
+        status: 'offline',
+        onlinePlayers: 0,
+        maxPlayers: b.maxPlayers || 0,
+        latencyMs: 0,
+        protocol: 0,
+        version: '',
+        motd: '',
+        lastCheckedAt: 0,
+      }));
+      for (const backend of this.backends) {
+        this.backendById.set(backend.id, backend);
+        this.backendByName.set(backend.name, backend);
+      }
+    }
+  }
+
+  public isConfigured(): boolean {
+    return this.configured;
+  }
+
+  private setBackendListFromPersisted(backends: PersistedBackendConfig[]): void {
+    this.backendById.clear();
+    this.backendByName.clear();
+    this.backends = backends.map((b) => ({
+      id: b.id,
+      name: b.name,
+      host: b.host,
+      port: b.port,
+      status: 'offline',
+      onlinePlayers: 0,
+      maxPlayers: b.maxPlayers || 0,
+      latencyMs: 0,
+      protocol: 0,
+      version: '',
+      motd: '',
+      lastCheckedAt: 0,
+    }));
+    for (const backend of this.backends) {
+      this.backendById.set(backend.id, backend);
+      this.backendByName.set(backend.name, backend);
+    }
+  }
+
+  public applyInitialSetup(
+    proxy: PersistedProxyConfig,
+    backends: PersistedBackendConfig[] = []
+  ): void {
+    this.configured = true;
+    this.config = {
+      name: proxy.name,
+      host: proxy.host,
+      port: proxy.port,
+      motd: '',
+      version: '',
+      maxPlayers: 0,
+      probeIntervalMs: Math.min(
+        Math.max(
+          proxy.probeIntervalMs,
+          VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS
+        ),
+        VelocityTelemetryEngine.MAX_PROXY_PROBE_INTERVAL_MS
+      ),
+    };
+    this.setBackendListFromPersisted(backends);
+    this.status = 'pending';
+    this.onlineSince = null;
+    this.lastProbeAt = null;
+    this.lastProbeError = null;
+    this.addEvent(
+      'proxy',
+      'success',
+      backends.length > 0
+        ? `Initial setup completed for ${this.config.name} (${this.config.host}:${this.config.port}) with ${backends.length} restored backend node${backends.length === 1 ? '' : 's'}`
+        : `Initial setup completed for ${this.config.name} (${this.config.host}:${this.config.port})`
+    );
+  }
+
+  public applyRestoredConfig(input: {
+    proxy: PersistedProxyConfig;
+    backends: PersistedBackendConfig[];
+  }): { targetChanged: boolean; messages: WsServerMessage[] } {
+    const nextInterval = Math.min(
+      Math.max(
+        input.proxy.probeIntervalMs,
+        VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS
+      ),
+      VelocityTelemetryEngine.MAX_PROXY_PROBE_INTERVAL_MS
+    );
+    const targetChanged =
+      input.proxy.host !== this.config.host || input.proxy.port !== this.config.port;
+
+    this.config = {
+      ...this.config,
+      name: input.proxy.name,
+      host: input.proxy.host,
+      port: input.proxy.port,
+      probeIntervalMs: nextInterval,
+      ...(targetChanged
+        ? {
+            version: '',
+            motd: '',
+            maxPlayers: 0,
+          }
+        : {}),
+    };
+
+    if (targetChanged) {
+      this.status = 'pending';
+      this.onlineSince = null;
+      this.lastProbeAt = null;
+      this.lastProbeError = null;
+      this.latencyHistory = [];
+      this.players = [];
+      this.rebuildPlayerIndexes();
+      this.lastRtt = null;
+      this.percentilesDirty = true;
+      this.cachedPercentiles = { p50: 0, p95: 0, p99: 0 };
+      this.metrics = {
+        onlinePlayers: 0,
+        maxPlayers: 0,
+        avgLatencyMs: 0,
+        p50LatencyMs: 0,
+        p95LatencyMs: 0,
+        p99LatencyMs: 0,
+        protocol: 0,
+      };
+    }
+
+    this.setBackendListFromPersisted(input.backends);
+
+    const evt = this.addEvent(
+      'proxy',
+      'success',
+      `Restored configuration backup for ${this.config.name} (${this.config.host}:${this.config.port} · ${this.backends.length} backend node${this.backends.length === 1 ? '' : 's'})`
+    );
+
+    const messages: WsServerMessage[] = [
+      { type: 'state:init', payload: this.getState() },
+      { type: 'event:new', payload: evt },
+    ];
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
+
+    return { targetChanged, messages };
+  }
+
+  public getPersistedSnapshot(): {
+    proxy: PersistedProxyConfig;
+    backends: PersistedBackendConfig[];
+  } {
+    return {
+      proxy: {
+        name: this.config.name,
+        host: this.config.host,
+        port: this.config.port,
+        probeIntervalMs: this.config.probeIntervalMs,
+      },
+      backends: this.backends.map((b) => ({
+        id: b.id,
+        name: b.name,
+        host: b.host,
+        port: b.port,
+        maxPlayers: b.maxPlayers,
+      })),
+    };
   }
 
   public dispose(): void {
@@ -264,7 +475,282 @@ export class VelocityTelemetryEngine {
         ...this.velocityUpdate,
         currentVersion: this.config.version,
       },
+      bridge: {
+        ...this.bridge,
+        remotePlugins: [...this.bridge.remotePlugins],
+      },
     };
+  }
+
+  public setBridgeStatus(next: BridgeStatus): { messages: WsServerMessage[] } {
+    const wasConnected = this.bridge.connected;
+    this.bridge = {
+      ...next,
+      remotePlugins: [...next.remotePlugins],
+    };
+    const messages: WsServerMessage[] = [
+      { type: 'bridge:updated', payload: { ...this.bridge, remotePlugins: [...this.bridge.remotePlugins] } },
+    ];
+    if (next.connected && this.status !== 'online') {
+      const now = Date.now();
+      this.status = 'online';
+      this.onlineSince = this.onlineSince ?? now;
+      this.lastProbeError = null;
+      messages.push({
+        type: 'proxy:status',
+        payload: {
+          status: this.status,
+          onlineSince: this.onlineSince,
+          lastProbeError: null,
+        },
+      });
+    }
+    if (wasConnected && !next.connected && this.players.length > 0) {
+      const removed = this.players.map((p) => p.uuid);
+      this.players = [];
+      this.rebuildPlayerIndexes();
+      messages.push({ type: 'players:delta', payload: { removed } });
+    }
+    if (wasConnected !== next.connected) {
+      const evt = this.addEvent(
+        'proxy',
+        next.connected ? 'success' : 'warning',
+        next.connected
+          ? 'Velocity Management Bridge connected — direct server control active'
+          : 'Velocity Management Bridge disconnected — direct management actions paused until bridge reconnects'
+      );
+      messages.push({ type: 'event:new', payload: evt });
+      const latestLog = this.getLatestLog();
+      if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
+    }
+    return { messages };
+  }
+
+  public applyBridgePlayers(payload: {
+    onlinePlayers?: number;
+    players?: BridgePlayerPayload[];
+  }): WsServerMessage[] {
+    if (!Array.isArray(payload.players)) return [];
+    const now = Date.now();
+    const seen = new Set<string>();
+    const added: ConnectedPlayer[] = [];
+    const updated: Array<Partial<ConnectedPlayer> & { uuid: string }> = [];
+    const nextPlayers: ConnectedPlayer[] = [];
+    let rosterMutated = false;
+
+    for (const bp of payload.players) {
+      const uuid = String(bp.uuid || '').trim() || makeFallbackId(String(bp.username || 'player'));
+      const username = String(bp.username || 'Player').trim();
+      const server = String(bp.server || this.config.name).trim() || this.config.name;
+      const latencyMs = Math.max(0, Math.round(Number(bp.latencyMs || 0)));
+      const protocolVersion = String(bp.protocolVersion || '—');
+      seen.add(uuid);
+
+      const existing = this.playerByUuid.get(uuid);
+      if (!existing) {
+        const created: ConnectedPlayer = {
+          uuid,
+          username,
+          server,
+          latencyMs,
+          protocolVersion,
+          firstSeenAt: now,
+        };
+        added.push({ ...created });
+        nextPlayers.push(created);
+        rosterMutated = true;
+      } else {
+        const patch: Partial<ConnectedPlayer> & { uuid: string } = { uuid };
+        let changed = false;
+        if (existing.username !== username) {
+          existing.username = username;
+          patch.username = username;
+          changed = true;
+        }
+        if (existing.server !== server) {
+          existing.server = server;
+          patch.server = server;
+          changed = true;
+        }
+        if (existing.latencyMs !== latencyMs) {
+          existing.latencyMs = latencyMs;
+          patch.latencyMs = latencyMs;
+          changed = true;
+        }
+        if (existing.protocolVersion !== protocolVersion) {
+          existing.protocolVersion = protocolVersion;
+          patch.protocolVersion = protocolVersion;
+          changed = true;
+        }
+        if (changed) {
+          updated.push(patch);
+          rosterMutated = true;
+        }
+        nextPlayers.push(existing);
+      }
+    }
+
+    const removed: string[] = [];
+    for (const existing of this.players) {
+      if (!seen.has(existing.uuid)) {
+        removed.push(existing.uuid);
+        rosterMutated = true;
+      }
+    }
+
+    const messages: WsServerMessage[] = [];
+    if (rosterMutated) {
+      this.players = nextPlayers;
+      this.sortPlayersAlphabetically();
+      this.rebuildPlayerIndexes();
+      const delta: PlayersDelta = {};
+      if (added.length > 0) delta.added = added;
+      if (updated.length > 0) delta.updated = updated;
+      if (removed.length > 0) delta.removed = removed;
+      messages.push({ type: 'players:delta', payload: delta });
+    }
+
+    const nextCount =
+      typeof payload.onlinePlayers === 'number'
+        ? Math.max(0, Math.trunc(payload.onlinePlayers))
+        : nextPlayers.length;
+    if (nextCount !== this.metrics.onlinePlayers) {
+      this.metrics = { ...this.metrics, onlinePlayers: nextCount };
+      messages.push({
+        type: 'proxy:status',
+        payload: {
+          status: this.status,
+          metrics: { onlinePlayers: nextCount },
+        },
+      });
+    }
+
+    return messages;
+  }
+
+  public applyBridgeSnapshot(snapshot: BridgeSnapshotPayload): {
+    messages: WsServerMessage[];
+    backendsChanged: boolean;
+  } {
+    const now = Date.now();
+    const messages: WsServerMessage[] = [];
+    let backendsChanged = false;
+
+    if (typeof snapshot.proxyVersion === 'string' && snapshot.proxyVersion.trim()) {
+      this.config.version = snapshot.proxyVersion.trim();
+    }
+    if (typeof snapshot.motd === 'string' && snapshot.motd.trim()) {
+      this.config.motd = snapshot.motd.trim();
+    }
+    if (typeof snapshot.maxPlayers === 'number' && snapshot.maxPlayers > 0) {
+      this.config.maxPlayers = Math.trunc(snapshot.maxPlayers);
+      this.metrics.maxPlayers = this.config.maxPlayers;
+    }
+
+    if (Array.isArray(snapshot.servers)) {
+      const addedBackends: BackendServer[] = [];
+      const updatedBackends: Array<Partial<BackendServer> & { id: string }> = [];
+
+      for (const rs of snapshot.servers) {
+        const cleanName = String(rs.name || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]/g, '-')
+          .slice(0, 32);
+        const host = String(rs.host || '').trim();
+        const port = Number(rs.port);
+        if (!cleanName || !host || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+
+        const existingIdx = this.backends.findIndex(
+          (b) => b.name.toLowerCase() === cleanName || b.id.toLowerCase() === cleanName
+        );
+        if (existingIdx === -1) {
+          const node: BackendServer = {
+            id: cleanName,
+            name: cleanName,
+            host,
+            port,
+            status: 'online',
+            onlinePlayers: Math.max(0, Math.trunc(Number(rs.onlinePlayers || 0))),
+            maxPlayers: 0,
+            latencyMs: 0,
+            protocol: 0,
+            version: '',
+            motd: '',
+            lastCheckedAt: 0,
+          };
+          this.backends.push(node);
+          this.backendById.set(node.id, node);
+          this.backendByName.set(node.name, node);
+          addedBackends.push({ ...node });
+          backendsChanged = true;
+        } else {
+          const prev = this.backends[existingIdx];
+          const nextOnline = Math.max(0, Math.trunc(Number(rs.onlinePlayers || 0)));
+          if (prev.host !== host || prev.port !== port || prev.onlinePlayers !== nextOnline) {
+            const updated: BackendServer = {
+              ...prev,
+              host,
+              port,
+              onlinePlayers: nextOnline,
+            };
+            this.replaceBackendAt(existingIdx, updated);
+            updatedBackends.push({
+              id: updated.id,
+              host: updated.host,
+              port: updated.port,
+              onlinePlayers: updated.onlinePlayers,
+            });
+            if (prev.host !== host || prev.port !== port) {
+              backendsChanged = true;
+            }
+          }
+        }
+      }
+
+      if (addedBackends.length > 0 || updatedBackends.length > 0) {
+        messages.push({
+          type: 'backends:delta',
+          payload: {
+            ...(addedBackends.length > 0 ? { added: addedBackends } : {}),
+            ...(updatedBackends.length > 0 ? { updated: updatedBackends } : {}),
+          },
+        });
+      }
+    }
+
+    const playerMessages = this.applyBridgePlayers({
+      onlinePlayers: snapshot.onlinePlayers,
+      players: snapshot.players,
+    });
+    messages.push(...playerMessages);
+
+    if (this.status !== 'online') {
+      this.status = 'online';
+      this.onlineSince = this.onlineSince ?? now;
+    }
+    this.lastProbeError = null;
+
+    messages.push({
+      type: 'proxy:status',
+      payload: {
+        status: this.status,
+        onlineSince: this.onlineSince,
+        lastProbeError: null,
+        uptimeSeconds: this.getUptimeSeconds(now),
+        configPatch: {
+          version: this.config.version,
+          motd: this.config.motd,
+          maxPlayers: this.config.maxPlayers,
+        },
+        metrics: {
+          onlinePlayers: this.metrics.onlinePlayers,
+          maxPlayers: this.metrics.maxPlayers,
+        },
+      },
+    });
+
+    return { messages, backendsChanged };
   }
 
   public setMonitoringPaused(paused: boolean): {
@@ -556,7 +1042,7 @@ export class VelocityTelemetryEngine {
     newLog?: ConsoleLogEntry;
   }> {
     const now = Date.now();
-    if (this.status === 'paused' && !options?.force) {
+    if (!this.configured || (this.status === 'paused' && !options?.force)) {
       return {
         tickDelta: {
           uptimeSeconds: 0,
@@ -609,8 +1095,8 @@ export class VelocityTelemetryEngine {
       const { p50, p95, p99 } = this.cachedPercentiles;
 
       this.metrics = {
-        onlinePlayers: probe.onlinePlayers,
-        maxPlayers: probe.maxPlayers,
+        onlinePlayers: this.bridge.connected ? this.metrics.onlinePlayers : probe.onlinePlayers,
+        maxPlayers: probe.maxPlayers || this.metrics.maxPlayers,
         avgLatencyMs: round1(rtt),
         p50LatencyMs: round1(p50),
         p95LatencyMs: round1(p95),
@@ -626,93 +1112,15 @@ export class VelocityTelemetryEngine {
         onlinePlayers: this.metrics.onlinePlayers,
       };
       this.pushLatencyHistoryPoint(latencyPoint);
-
-      const shouldSyncPlayers =
-        this.players.length !== probe.samplePlayers.length ||
-        probeEnd - this.lastPlayersSyncAt >= VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS;
-
-      if (shouldSyncPlayers) {
-        this.lastPlayersSyncAt = probeEnd;
-        const roundedRtt = Math.round(rtt);
-        const protoStr = probe.protocol ? String(probe.protocol) : '—';
-        const seenUuids = new Set<string>();
-        const added: ConnectedPlayer[] = [];
-        const updated: Array<Partial<ConnectedPlayer> & { uuid: string }> = [];
-        const nextPlayers: ConnectedPlayer[] = [];
-        let rosterMutated = false;
-
-        for (let i = 0; i < probe.samplePlayers.length; i++) {
-          const sp = probe.samplePlayers[i];
-          const uuid = sp.id || makeFallbackId(sp.name);
-          seenUuids.add(uuid);
-          const existing = this.playerByUuid.get(uuid);
-          if (!existing) {
-            const created: ConnectedPlayer = {
-              uuid,
-              username: sp.name,
-              server: this.config.name,
-              latencyMs: roundedRtt,
-              protocolVersion: protoStr,
-              firstSeenAt: probeEnd,
-            };
-            added.push({ ...created });
-            nextPlayers.push(created);
-            rosterMutated = true;
-          } else {
-            const patch: Partial<ConnectedPlayer> & { uuid: string } = { uuid };
-            let hasFieldPatch = false;
-            if (existing.username !== sp.name) {
-              existing.username = sp.name;
-              patch.username = sp.name;
-              hasFieldPatch = true;
-            }
-            if (existing.server !== this.config.name) {
-              existing.server = this.config.name;
-              patch.server = this.config.name;
-              hasFieldPatch = true;
-            }
-            if (existing.latencyMs !== roundedRtt) {
-              existing.latencyMs = roundedRtt;
-              patch.latencyMs = roundedRtt;
-              hasFieldPatch = true;
-            }
-            if (existing.protocolVersion !== protoStr) {
-              existing.protocolVersion = protoStr;
-              patch.protocolVersion = protoStr;
-              hasFieldPatch = true;
-            }
-            if (hasFieldPatch) {
-              updated.push(patch);
-              rosterMutated = true;
-            }
-            nextPlayers.push(existing);
-          }
-        }
-
-        const removed: string[] = [];
-        for (const existing of this.players) {
-          if (!seenUuids.has(existing.uuid)) {
-            removed.push(existing.uuid);
-            rosterMutated = true;
-          }
-        }
-
-        if (rosterMutated) {
-          this.players = nextPlayers;
-          this.sortPlayersAlphabetically();
-          this.rebuildPlayerIndexes();
-          if (added.length > 0 || updated.length > 0 || removed.length > 0) {
-            playersDelta = {};
-            if (added.length > 0) playersDelta.added = added;
-            if (updated.length > 0) playersDelta.updated = updated;
-            if (removed.length > 0) playersDelta.removed = removed;
-          }
-        }
-      }
+    } else if (this.bridge.connected) {
+      // Bridge is actively connected outbound; keep server status online even if inbound SLP port is firewalled
+      this.status = 'online';
+      this.onlineSince = this.onlineSince ?? probeEnd;
+      this.lastProbeError = probe.error || null;
     } else {
       this.status = 'unreachable';
       this.onlineSince = null;
-      this.lastProbeError = probe.error || 'Target server unreachable';
+      this.lastProbeError = probe.error || 'Managed Velocity server unreachable';
       this.metrics = {
         onlinePlayers: 0,
         maxPlayers: this.config.maxPlayers,
@@ -752,13 +1160,16 @@ export class VelocityTelemetryEngine {
     return { tickDelta };
   }
 
-  public async executeCommand(rawInput: string): Promise<{
+  public async executeCommand(
+    rawInput: string,
+    bridgeExecutor?: (command: string) => Promise<BridgeRpcResponse>
+  ): Promise<{
     outputLogs: ConsoleLogEntry[];
     clearRequested?: boolean;
     clearInitialLog?: ConsoleLogEntry;
     incrementalMessages: WsServerMessage[];
   }> {
-    const trimmed = rawInput.trim().slice(0, 240);
+    const trimmed = rawInput.replace(/[\r\n\0]/g, ' ').trim().slice(0, 500);
     if (!trimmed) {
       throw new Error('Command cannot be empty');
     }
@@ -807,13 +1218,36 @@ export class VelocityTelemetryEngine {
       incrementalMessages.push(...extraMessages);
     };
 
+    if (bridgeExecutor && this.bridge.connected && cmd !== 'ping') {
+      try {
+        const res = await bridgeExecutor(normalized);
+        if (res.output && res.output.length > 0) {
+          for (const line of res.output) {
+            emit(res.ok ? 'INFO' : 'WARN', 'Velocity', line);
+          }
+        } else {
+          emit(res.ok ? 'INFO' : 'ERROR', 'Velocity', res.message || `Command finished: ${normalized}`);
+        }
+        collectNewEventsAndLogs([]);
+        return { outputLogs, incrementalMessages };
+      } catch (err) {
+        emit(
+          'ERROR',
+          'VelocityBridge',
+          err instanceof Error ? err.message : 'Failed to execute command via Velocity bridge'
+        );
+        collectNewEventsAndLogs([]);
+        return { outputLogs, incrementalMessages };
+      }
+    }
+
     if (cmd === 'help' || cmd === '?') {
-      emit('INFO', 'VelocityProbe', 'Available console commands:');
-      emit('INFO', 'VelocityProbe', '  glist               Show live online player counts and SLP sample roster');
-      emit('INFO', 'VelocityProbe', '  ping [node]         Run an immediate TCP SLP probe against proxy or backend node(s)');
-      emit('INFO', 'VelocityProbe', '  velocity info       Display probed proxy version, status, uptime, and RTT');
-      emit('INFO', 'VelocityProbe', '  velocity plugins    List installed Hangar plugins in data/plugins/');
-      emit('INFO', 'VelocityProbe', '  clear               Clear console log output');
+      emit('INFO', 'VelocityBridge', 'Available local diagnostic commands (pair Management Bridge to execute live Velocity console commands):');
+      emit('INFO', 'VelocityBridge', '  glist               Show connected player summary (requires Management Bridge for roster)');
+      emit('INFO', 'VelocityBridge', '  ping [node]         Run an immediate TCP health probe against your Velocity or backend server(s)');
+      emit('INFO', 'VelocityBridge', '  velocity info       Display managed server version, bridge status, uptime, and RTT');
+      emit('INFO', 'VelocityBridge', '  velocity plugins    List Hangar plugins staged in data/plugins/');
+      emit('INFO', 'VelocityBridge', '  clear               Clear console log output');
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
     }
@@ -821,17 +1255,17 @@ export class VelocityTelemetryEngine {
     if (cmd === 'glist' || cmd === 'list') {
       emit(
         'INFO',
-        'VelocityProbe',
-        `Proxy ${this.config.name} (${this.config.host}:${this.config.port}): ${this.metrics.onlinePlayers} / ${this.config.maxPlayers} online`
+        'VelocityBridge',
+        `Server ${this.config.name} (${this.config.host}:${this.config.port}): ${this.metrics.onlinePlayers} / ${this.config.maxPlayers} online`
       );
       if (this.players.length > 0) {
         emit(
           'INFO',
-          'VelocityProbe',
-          `SLP sample (${this.players.length}): ${this.players.map((p) => p.username).join(', ')}`
+          'VelocityBridge',
+          `Roster (${this.players.length}): ${this.players.map((p) => p.username).join(', ')}`
         );
       } else {
-        emit('INFO', 'VelocityProbe', 'No sampled player usernames reported in SLP response.');
+        emit('INFO', 'VelocityBridge', 'No players reported (connect Management Bridge for live roster details).');
       }
       for (const b of this.backends) {
         emit(
@@ -863,7 +1297,7 @@ export class VelocityTelemetryEngine {
         ? this.backends.filter((b) => b.name.toLowerCase() === target.toLowerCase())
         : this.backends;
       if (nodes.length === 0) {
-        emit('ERROR', 'HealthProbe', `No backend node found matching "${target}"`);
+        emit('ERROR', 'HealthProbe', `No backend server found matching "${target}"`);
         collectNewEventsAndLogs([]);
         return { outputLogs, incrementalMessages };
       }
@@ -894,7 +1328,7 @@ export class VelocityTelemetryEngine {
 
     if (cmd === 'plugins' || (cmd === 'velocity' && args[0]?.toLowerCase() === 'plugins')) {
       if (this.plugins.length === 0) {
-        emit('INFO', 'PluginManager', 'No plugins are currently installed.');
+        emit('INFO', 'PluginManager', 'No plugins are currently staged.');
       } else {
         const list = this.plugins
           .map((p) => `${p.name} v${p.installedVersion} (${p.enabled ? 'enabled' : 'disabled'})`)
@@ -909,19 +1343,23 @@ export class VelocityTelemetryEngine {
       const upSec = this.getUptimeSeconds();
       emit(
         'INFO',
-        'VelocityProbe',
-        `${this.config.version || 'Version unknown until probed'} · Status: ${this.status}`
+        'VelocityBridge',
+        `${this.config.version || 'Version unknown until connected'} · Status: ${this.status} · Bridge: ${this.bridge.connected ? 'connected' : 'offline'}`
       );
       emit(
         'INFO',
-        'VelocityProbe',
-        `Target: ${this.config.host}:${this.config.port} · Online Uptime: ${upSec}s · Protocol: ${this.metrics.protocol || '—'} · RTT: ${this.metrics.avgLatencyMs.toFixed(1)}ms`
+        'VelocityBridge',
+        `Server: ${this.config.host}:${this.config.port} · Online Uptime: ${upSec}s · Protocol: ${this.metrics.protocol || '—'} · RTT: ${this.metrics.avgLatencyMs.toFixed(1)}ms`
       );
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
     }
 
-    emit('WARN', 'VelocityProbe', `Unknown command "${cmd}". Type "help" for a list of commands.`);
+    emit(
+      'WARN',
+      'VelocityBridge',
+      `Management Bridge is not connected. Pair VelocityManagerBridge under Server & Bridge to execute "${normalized}" on your Velocity server (or type "help").`
+    );
     collectNewEventsAndLogs([]);
     return { outputLogs, incrementalMessages };
   }

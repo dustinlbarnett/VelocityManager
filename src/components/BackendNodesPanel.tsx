@@ -4,6 +4,7 @@ import type { BackendServer } from '../types/velocity';
 
 interface BackendNodesPanelProps {
   backends: BackendServer[];
+  bridgeConnected: boolean;
   onAddNode: (input: {
     name: string;
     host: string;
@@ -16,6 +17,7 @@ interface BackendNodesPanelProps {
 
 export function BackendNodesPanel({
   backends,
+  bridgeConnected,
   onAddNode,
   onPingNode,
   onRemoveNode,
@@ -64,9 +66,11 @@ export function BackendNodesPanel({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Backend Server Nodes</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Backend Servers</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Monitor Paper, Folia, or downstream Minecraft servers via live TCP Server List Ping (SLP).
+            {bridgeConnected
+              ? 'Manage downstream Paper, Folia, or Minecraft servers registered on your Velocity proxy.'
+              : 'Configure downstream backend servers and monitor their health. Pair Management Bridge to register and sync servers dynamically on Velocity.'}
           </p>
         </div>
 
@@ -76,7 +80,7 @@ export function BackendNodesPanel({
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          {showAddForm ? 'Close Form' : 'Add Backend Node'}
+          {showAddForm ? 'Close Form' : 'Add Backend Server'}
         </button>
       </div>
 
@@ -87,7 +91,9 @@ export function BackendNodesPanel({
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Register Backend Server</h2>
-            <span className="text-xs text-slate-600 dark:text-slate-400">Live TCP Server List Ping (SLP)</span>
+            <span className="text-xs text-slate-600 dark:text-slate-400">
+              {bridgeConnected ? 'Registers on Velocity + Health Check' : 'Saved locally + Health Check'}
+            </span>
           </div>
 
           {formError && (
@@ -167,9 +173,9 @@ export function BackendNodesPanel({
         {backends.length === 0 ? (
           <div className="p-10 text-center">
             <Server className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
-            <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">No backend nodes configured</p>
+            <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">No backend servers configured</p>
             <p className="text-xs text-slate-500 mt-1">
-              Add a Paper, Folia, or Minecraft server endpoint to probe its live status and RTT latency.
+              Add a Paper, Folia, or downstream server—or connect Management Bridge to import servers from Velocity automatically.
             </p>
           </div>
         ) : (

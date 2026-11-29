@@ -11,13 +11,18 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BridgeRemotePlugin,
   HangarProjectSummary,
   HangarVersionInfo,
   InstalledPlugin,
 } from '../types/velocity';
 
 interface HangarPluginsPanelProps {
+  authToken: string;
+  onUnauthorized?: () => void;
   installedPlugins: InstalledPlugin[];
+  bridgeConnected: boolean;
+  remotePlugins: BridgeRemotePlugin[];
   onInstallPlugin: (slug: string, version?: string) => Promise<unknown>;
   onTogglePlugin: (slug: string, enabled: boolean) => Promise<unknown>;
   onUpdatePlugin: (slug: string) => Promise<unknown>;
@@ -71,7 +76,11 @@ const CATEGORIES = [
 ];
 
 export function HangarPluginsPanel({
+  authToken,
+  onUnauthorized,
   installedPlugins,
+  bridgeConnected,
+  remotePlugins,
   onInstallPlugin,
   onTogglePlugin,
   onUpdatePlugin,
@@ -137,7 +146,14 @@ export function HangarPluginsPanel({
 
       const res = await fetch(`/api/hangar/projects?${params.toString()}`, {
         signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
       });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || `Failed to load Hangar registry (${res.status})`);
@@ -152,7 +168,7 @@ export function HangarPluginsPanel({
         setLoadingRegistry(false);
       }
     }
-  }, [category, debouncedQuery, offset, sort]);
+  }, [authToken, category, debouncedQuery, offset, onUnauthorized, sort]);
 
   useEffect(() => {
     if (activeView === 'browse') {
@@ -199,7 +215,14 @@ export function HangarPluginsPanel({
     try {
       const res = await fetch(`/api/hangar/projects/${encodeURIComponent(slug)}/versions`, {
         signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
       });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to fetch versions');
       setVersionsList(data.versions || []);
@@ -357,6 +380,19 @@ export function HangarPluginsPanel({
             </div>
           </div>
 
+          <div className="px-4 py-2.5 rounded-lg bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                bridgeConnected ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+            <span>
+              {bridgeConnected
+                ? "Management Bridge connected — Hangar installs, toggles, updates, and uninstalls sync directly to Velocity's plugins directory."
+                : 'Management Bridge not connected — plugins are staged locally in /data/plugins. Pair the companion plugin under Server & Bridge to push JARs directly to Velocity.'}
+            </span>
+          </div>
+
           <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden shadow-xs dark:shadow-none">
             {filteredInstalled.length === 0 ? (
               <div className="p-10 text-center">
@@ -504,6 +540,55 @@ export function HangarPluginsPanel({
               </div>
             )}
           </div>
+
+          {bridgeConnected && remotePlugins.length > 0 && (
+            <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden shadow-xs dark:shadow-none">
+              <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Loaded Plugins Reported by Velocity
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Live plugin containers currently active on the connected Velocity instance.
+                  </p>
+                </div>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  {remotePlugins.length} loaded
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800/80 text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-5 font-medium">Plugin</th>
+                      <th className="py-2.5 px-3 font-medium">Version</th>
+                      <th className="py-2.5 px-3 font-medium">Authors</th>
+                      <th className="py-2.5 px-5 font-medium">Description</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
+                    {remotePlugins.map((rp) => (
+                      <tr key={rp.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/20">
+                        <td className="py-2.5 px-5">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">{rp.name}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{rp.id}</div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {rp.version || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">
+                          {rp.authors || '—'}
+                        </td>
+                        <td className="py-2.5 px-5 text-slate-600 dark:text-slate-400 max-w-md truncate">
+                          {rp.description || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-5">

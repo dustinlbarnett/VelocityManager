@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BackendServer,
   BackendsDelta,
+  BridgeStatus,
+  ConfigBackupPayload,
   ConnectedPlayer,
   InstalledPlugin,
   PlayersDelta,
   PluginsDelta,
   ProxyConfig,
   VelocityDashboardState,
+  WsClientMessage,
   WsServerMessage,
 } from '../types/velocity';
 
@@ -94,7 +97,12 @@ function applyPluginsDelta(current: InstalledPlugin[], delta: PluginsDelta): Ins
   return next;
 }
 
-export function useVelocitySocket() {
+interface UseVelocitySocketOptions {
+  token: string | null;
+  onUnauthorized: () => void;
+}
+
+export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOptions) {
   const [state, setState] = useState<VelocityDashboardState | null>(null);
   const [wsState, setWsState] = useState<WsConnectionState>('connecting');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(Date.now());
@@ -105,23 +113,35 @@ export function useVelocitySocket() {
   const reconnectTimerRef = useRef<number | null>(null);
   const disposedRef = useRef<boolean>(false);
   const hasWsInitRef = useRef<boolean>(false);
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
 
-  const fetchInitialSnapshot = useCallback(async (signal: AbortSignal) => {
-    try {
-      const res = await fetch('/api/state', { signal });
-      if (res.ok) {
-        const snapshot = (await res.json()) as VelocityDashboardState;
-        if (!disposedRef.current && !hasWsInitRef.current) {
-          setState((prev) => prev ?? snapshot);
-          setLastUpdatedAt(Date.now());
+  const fetchInitialSnapshot = useCallback(
+    async (authToken: string, signal: AbortSignal) => {
+      try {
+        const res = await fetch('/api/state', {
+          signal,
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (res.status === 401) {
+          onUnauthorizedRef.current();
+          return;
         }
+        if (res.ok) {
+          const snapshot = (await res.json()) as VelocityDashboardState;
+          if (!disposedRef.current && !hasWsInitRef.current) {
+            setState((prev) => prev ?? snapshot);
+            setLastUpdatedAt(Date.now());
+          }
+        }
+      } catch {
+        // Aborted or WebSocket will hydrate once connected
       }
-    } catch {
-      // Aborted or WebSocket will hydrate once connected
-    }
-  }, []);
+    },
+    []
+  );
 
-  const connect = useCallback(() => {
+  const connect = useCallback((authToken: string) => {
     if (disposedRef.current) return;
 
     if (reconnectTimerRef.current !== null) {
@@ -136,8 +156,8 @@ export function useVelocitySocket() {
     wsRef.current = ws;
 
     ws.onopen = () => {
-      retryRef.current = 0;
-      setWsState('connected');
+      const authMsg: WsClientMessage = { type: 'auth', token: authToken };
+      ws.send(JSON.stringify(authMsg));
     };
 
     ws.onmessage = (event) => {
@@ -145,7 +165,12 @@ export function useVelocitySocket() {
         const msg = JSON.parse(event.data) as WsServerMessage;
         setLastUpdatedAt(Date.now());
 
-        if (msg.type === 'state:init') {
+        if (msg.type === 'auth:ok') {
+          retryRef.current = 0;
+          setWsState('connected');
+        } else if (msg.type === 'auth:error') {
+          onUnauthorizedRef.current();
+        } else if (msg.type === 'state:init') {
           hasWsInitRef.current = true;
           setState(msg.payload);
         } else if (msg.type === 'telemetry:tick') {
@@ -229,21 +254,27 @@ export function useVelocitySocket() {
           );
         } else if (msg.type === 'velocityUpdate:updated') {
           setState((prev) => (prev ? { ...prev, velocityUpdate: msg.payload } : prev));
+        } else if (msg.type === 'bridge:updated') {
+          setState((prev) => (prev ? { ...prev, bridge: msg.payload } : prev));
         }
       } catch {
         // Ignore malformed frame
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (disposedRef.current) return;
+      if (ev.code === 4001) {
+        onUnauthorizedRef.current();
+        return;
+      }
       setWsState('reconnecting');
       const delay = Math.min(8000, 1000 * Math.pow(2, retryRef.current));
       retryRef.current += 1;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
-      reconnectTimerRef.current = window.setTimeout(connect, delay);
+      reconnectTimerRef.current = window.setTimeout(() => connect(authToken), delay);
     };
 
     ws.onerror = () => {
@@ -252,11 +283,32 @@ export function useVelocitySocket() {
   }, []);
 
   useEffect(() => {
+    if (!token) {
+      disposedRef.current = true;
+      hasWsInitRef.current = false;
+      setState(null);
+      setWsState('connecting');
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onclose = null;
+        wsRef.current.onerror = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      return;
+    }
+
     disposedRef.current = false;
     hasWsInitRef.current = false;
+    setWsState('connecting');
     const controller = new AbortController();
-    fetchInitialSnapshot(controller.signal);
-    connect();
+    fetchInitialSnapshot(token, controller.signal);
+    connect(token);
 
     return () => {
       disposedRef.current = true;
@@ -274,22 +326,33 @@ export function useVelocitySocket() {
         wsRef.current = null;
       }
     };
-  }, [connect, fetchInitialSnapshot]);
+  }, [token, connect, fetchInitialSnapshot]);
 
-  const requestJson = useCallback(async <T,>(url: string, options?: RequestInit): Promise<T> => {
-    setActionError(null);
-    const res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json' },
-      ...options,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = (data as { error?: string }).error || `Request failed (${res.status})`;
-      setActionError(msg);
-      throw new Error(msg);
-    }
-    return data as T;
-  }, []);
+  const requestJson = useCallback(
+    async <T,>(url: string, options?: RequestInit): Promise<T> => {
+      setActionError(null);
+      const res = await fetch(url, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(options?.headers || {}),
+        },
+      });
+      if (res.status === 401) {
+        onUnauthorizedRef.current();
+        throw new Error('Session expired. Please sign in again.');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = (data as { error?: string }).error || `Request failed (${res.status})`;
+        setActionError(msg);
+        throw new Error(msg);
+      }
+      return data as T;
+    },
+    [token]
+  );
 
   const probeNow = useCallback(
     () =>
@@ -317,6 +380,59 @@ export function useVelocitySocket() {
     [requestJson]
   );
 
+  const downloadConfigBackup = useCallback(async () => {
+    setActionError(null);
+    const res = await fetch('/api/config/backup', {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (res.status === 401) {
+      onUnauthorizedRef.current();
+      throw new Error('Session expired. Please sign in again.');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const msg = (data as { error?: string }).error || `Backup export failed (${res.status})`;
+      setActionError(msg);
+      throw new Error(msg);
+    }
+    const text = await res.text();
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const filename = `velocitymanager-backup-${dateSlug}.json`;
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    return filename;
+  }, [token]);
+
+  const restoreConfigBackup = useCallback(
+    async (backup: ConfigBackupPayload) => {
+      const res = await requestJson<{
+        ok: boolean;
+        state: VelocityDashboardState;
+        restoredBackends: number;
+      }>('/api/config/restore', {
+        method: 'POST',
+        body: JSON.stringify(backup),
+      });
+      if (res.state) {
+        setState(res.state);
+      }
+      return res;
+    },
+    [requestJson]
+  );
+
   const addBackendNode = useCallback(
     (input: { name: string; host: string; port: number; maxPlayers: number }) =>
       requestJson<{ ok: boolean; node: BackendServer }>('/api/backends', {
@@ -328,9 +444,10 @@ export function useVelocitySocket() {
 
   const pingBackendNode = useCallback(
     (id: string) =>
-      requestJson<{ ok: boolean; node: BackendServer }>(`/api/backends/${encodeURIComponent(id)}/ping`, {
-        method: 'POST',
-      }),
+      requestJson<{ ok: boolean; node: BackendServer }>(
+        `/api/backends/${encodeURIComponent(id)}/ping`,
+        { method: 'POST' }
+      ),
     [requestJson]
   );
 
@@ -421,15 +538,119 @@ export function useVelocitySocket() {
     [requestJson]
   );
 
+  const reloadProxy = useCallback(
+    () =>
+      requestJson<{ ok: boolean; message?: string; output?: string[] }>('/api/proxy/reload', {
+        method: 'POST',
+      }),
+    [requestJson]
+  );
+
+  const shutdownProxy = useCallback(
+    (reason?: string) =>
+      requestJson<{ ok: boolean; message?: string }>('/api/proxy/shutdown', {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
+    [requestJson]
+  );
+
+  const kickPlayer = useCallback(
+    (username: string, options?: { uuid?: string; reason?: string }) =>
+      requestJson<{ ok: boolean; message?: string }>(
+        `/api/players/${encodeURIComponent(username)}/kick`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ uuid: options?.uuid, reason: options?.reason }),
+        }
+      ),
+    [requestJson]
+  );
+
+  const sendPlayer = useCallback(
+    (username: string, server: string, uuid?: string) =>
+      requestJson<{ ok: boolean; message?: string }>(
+        `/api/players/${encodeURIComponent(username)}/send`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ server, uuid }),
+        }
+      ),
+    [requestJson]
+  );
+
+  const revealBridgeToken = useCallback(
+    () =>
+      requestJson<{ token: string; bridgeUrl: string }>('/api/bridge/token', {
+        method: 'POST',
+      }),
+    [requestJson]
+  );
+
+  const rotateBridgeToken = useCallback(
+    async () => {
+      const res = await requestJson<{
+        ok: boolean;
+        bridge: BridgeStatus;
+        token: string;
+        bridgeUrl: string;
+      }>('/api/bridge/rotate-token', {
+        method: 'POST',
+      });
+      if (res.bridge) {
+        setState((prev) => (prev ? { ...prev, bridge: res.bridge } : prev));
+      }
+      return res;
+    },
+    [requestJson]
+  );
+
+  const downloadBridgeAsset = useCallback(
+    async (kind: 'jar' | 'bundle' | 'config', filename: string) => {
+      setActionError(null);
+      const res = await fetch(`/api/bridge/plugin/${kind}`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (res.status === 401) {
+        onUnauthorizedRef.current();
+        throw new Error('Session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const msg = (data as { error?: string }).error || `Download failed (${res.status})`;
+        setActionError(msg);
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    },
+    [token]
+  );
+
   return {
     state,
     wsState,
     lastUpdatedAt,
     actionError,
     clearError: () => setActionError(null),
+    seedState: setState,
     probeNow,
     setMonitoringPaused,
     updateProxyConfig,
+    downloadConfigBackup,
+    restoreConfigBackup,
     addBackendNode,
     pingBackendNode,
     removeBackendNode,
@@ -441,5 +662,12 @@ export function useVelocitySocket() {
     sendConsoleCommand,
     clearConsoleLogs,
     checkAllUpdates,
+    reloadProxy,
+    shutdownProxy,
+    kickPlayer,
+    sendPlayer,
+    revealBridgeToken,
+    rotateBridgeToken,
+    downloadBridgeAsset,
   };
 }

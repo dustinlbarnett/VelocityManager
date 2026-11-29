@@ -1,5 +1,10 @@
 # syntax=docker/dockerfile:1
 
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21-alpine AS bridge-builder
+WORKDIR /bridge
+COPY bridge-plugin ./
+RUN mvn -B -q clean package
+
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 
@@ -25,6 +30,8 @@ RUN npm install --omit=dev --no-audit --no-fund && \
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.js ./server.js
+COPY --from=builder /app/bridge-plugin ./bridge-plugin
+COPY --from=bridge-builder /bridge/target/velocitymanager-bridge.jar ./public-assets/velocitymanager-bridge.jar
 
 # Pre-create persistent plugin storage owned by non-root user 'node' (UID 1000)
 # so Docker named volumes inherit writable ownership on first mount.

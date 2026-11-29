@@ -3,22 +3,24 @@
 > [!WARNING]
 > **Disclaimer:** This application is **vibe coded** and provided as-is. Please review the code, security posture, and deployment settings carefully—and test in a non-production environment—before running it against production Minecraft/Velocity infrastructure.
 
-Real-time **Velocity Minecraft proxy** monitoring dashboard, live WebSocket latency telemetry console, and **PaperMC Hangar** plugin manager.
+Authenticated control plane and real-time monitoring dashboard for **your own Velocity Minecraft server**, powered by the **Velocity Management Bridge** companion plugin and **PaperMC Hangar** integration.
 
 **Repository:** [github.com/dustinlbarnett/VelocityManager](https://github.com/dustinlbarnett/VelocityManager)
 
-VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency metrics without page reloads, connects to live Velocity or Minecraft servers over TCP Server List Ping (SLP), checks Velocity and plugin update availability against official PaperMC APIs, and manages Velocity plugins directly from [hangar.papermc.io](https://hangar.papermc.io/).
+VelocityManager is built strictly for **direct management and monitoring of a Velocity server under your control**. On first launch, a guided Setup Wizard secures the panel with administrator credentials and connects your Velocity instance. Pairing the bundled `VelocityManagerBridge` plugin unlocks live player moderation, dynamic backend server registration, remote console command execution, live plugin deployment from [hangar.papermc.io](https://hangar.papermc.io/), and encrypted configuration backup/restore.
 
 ---
 
 ## Features
 
-- **Real-Time WebSocket Telemetry** — Pushes proxy reachability, live player counts, protocol version, and measured RTT latency time-series (`Avg`, `P95`, `P99`) over `/ws` with automatic reconnect, pause-when-idle scheduling, and stale-socket heartbeat pruning.
-- **Velocity & Plugin Update Tracking** — Queries the **PaperMC Fill v3 API** (`fill.papermc.io`) and **Hangar API v1** to surface outdated Velocity builds or plugins right on the Overview screen, with one-click check and plugin update actions.
-- **PaperMC Hangar Plugin Manager** — Browse, filter, and search Velocity-compatible plugins on Hangar, inspect Release/Snapshot versions, stream `.jar` downloads directly into `data/plugins/` with SHA-256 verification, toggle enable/disable (`.jar` ↔ `.jar.disabled`), and uninstall cleanly.
-- **Backend Server Matrix & Live TCP SLP Probing** — Monitor backend Paper/Folia/Minecraft endpoints, run live Minecraft TCP SLP pings (respecting a safe cooldown to avoid throttling monitored servers), and add/remove backend nodes.
-- **Sampled Player Roster (SLP)** — Alphabetically sorted player directory populated live from the proxy's Minecraft Server List Ping (`players.sample`) response.
-- **Interactive Diagnostic Terminal** — Live-streaming log viewer with command history and built-in diagnostic commands (`glist`, `ping`, `velocity info`, `velocity plugins`, `clear`).
+- **First-Run Setup Wizard & Admin Authentication** — Creates your administrator account (`scrypt` password hashing + signed session tokens) and configures your managed Velocity server endpoint on initial startup.
+- **Velocity Management Bridge (`VelocityManagerBridge`)** — Outbound WebSocket connection (`/bridge`) authenticated with a per-instance secret token (`vm_br_...`) so Velocity can connect securely even behind NAT or firewalls. Supports one-click download of the prebuilt plugin `.jar`, source bridge kit `.zip`, pre-filled `config.properties`, and instant token rotation.
+- **Live Server Telemetry (`Overview`)** — Real-time WebSocket updates (`/ws`) showing Velocity online status, player counts, JVM heap usage, plugin/build update status via **PaperMC Fill v3** and **Hangar v1**, and measured P50/P95/P99 latency charts.
+- **Connected Player Control (`Players`)** — Live player roster supplied exclusively by the paired Management Bridge, with one-click **Kick** (with custom reason) and **Transfer** between registered backend servers.
+- **Dynamic Backend Server Management (`Backend Servers`)** — Register and unregister backend Paper/Folia/Minecraft servers directly on the live Velocity proxy via the bridge while tracking live health and latency checks.
+- **PaperMC Hangar Plugin Manager (`Hangar Plugins`)** — Browse, filter, and install Velocity-compatible plugins from Hangar with SHA-256 checksum verification, push plugin JARs directly to your managed Velocity server over the bridge, toggle enable/disable, and trigger remote `velocity reload` or graceful shutdowns.
+- **Velocity Server Console (`Console`)** — Live-streaming Velocity log viewer and interactive console supporting direct Velocity command execution over the bridge alongside local diagnostic utilities.
+- **Encrypted Configuration Backup & Restore (`Server & Bridge`)** — Export and restore portable configuration backups containing your server endpoint, backend nodes, and protected bridge/admin settings.
 
 ---
 
@@ -26,14 +28,14 @@ VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency me
 
 ### Option 1: Docker Compose (Recommended — Pre-Built GHCR Image)
 
-Requires Docker Engine with the Compose plugin. Pulls the multi-arch (`linux/amd64` and `linux/arm64`) image directly from **GitHub Container Registry** (`ghcr.io`) without cloning or compiling locally:
+Requires Docker Engine with the Compose plugin. Pulls the multi-arch (`linux/amd64` and `linux/arm64`) image directly from **GitHub Container Registry** (`ghcr.io`), including the pre-compiled `velocitymanager-bridge.jar` plugin:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/dustinlbarnett/VelocityManager/main/compose.yaml
 docker compose up -d
 ```
 
-Open `http://localhost:3000` in your browser. Downloaded Hangar plugins and manifests persist in the `velocitymanager_data` Docker volume (`/app/data`).
+Open `http://localhost:3000` in your browser to complete the Setup Wizard. Configuration, credentials, and downloaded Hangar plugins persist in the `velocitymanager_data` Docker volume (`/app/data`).
 
 Example `compose.yaml` (included in the repository):
 
@@ -77,7 +79,7 @@ To upgrade later, run `docker compose pull && docker compose up -d`. See **[DOCK
 
 ### Option 2: Local Node.js Setup
 
-Requires **Node.js 20+** (Node.js 22 LTS recommended).
+Requires **Node.js 20+** (Node.js 22 LTS recommended). To compile the companion `VelocityManagerBridge` Java plugin locally from source, **Java 17+** and **Maven 3.9+** are required in `bridge-plugin/` (Docker builds compile it automatically).
 
 #### Development Mode
 
@@ -100,39 +102,46 @@ Compiles the React frontend into `dist/`, bundles the server into `server.js`, a
 
 ---
 
+## Pairing Your Velocity Server
+
+1. Complete the **Setup Wizard** on first launch to create your admin login and configure your Velocity server's name, host/IP, port (default `25577`), and health check interval.
+2. From the **Overview** pairing banner or **Server & Bridge** settings tab:
+   - Download **`velocitymanager-bridge.jar`** (available immediately in Docker/production builds) or the **Bridge Plugin Kit (`.zip`)** containing source + pre-filled config.
+   - Download **`config.properties`** (pre-configured with your `bridgeUrl` and secret `bridgeToken`).
+3. Drop `velocitymanager-bridge.jar` into your Velocity server's `plugins/` folder, place `config.properties` in `plugins/velocitymanager-bridge/config.properties`, and restart Velocity.
+4. Once `VelocityManagerBridge` connects outbound to `/bridge`, **Overview** switches to active management mode and unlocks live players, backend registration, console execution, and Hangar plugin deployment.
+
+> **Health Check Protection:** Optional TCP SLP health checks pause automatically when no authenticated dashboard clients are connected and enforce a minimum **5-second** server interval (and **10-second** cooldown per backend server). Even if your Velocity server's game port is firewalled from the dashboard, server status stays online whenever the outbound Management Bridge is connected.
+
+---
+
+## Console & Diagnostics
+
+In the **Console** tab:
+
+- **When the Management Bridge is connected:** Commands you enter are executed directly on your live Velocity server console (`glist`, `velocity plugins`, `velocity reload`, `alert`, etc.) and streamed back in real time.
+- **Local dashboard commands (always available):**
+
+| Command | Description |
+| --- | --- |
+| `help` | List supported local commands and bridge status |
+| `glist` | Show connected players from the Management Bridge (requires bridge) |
+| `ping [node]` | Run an immediate health check against your Velocity server or backend server(s) |
+| `velocity info` | Display Velocity version, status, uptime, protocol, and measured RTT |
+| `velocity plugins` | List installed Hangar plugins and enabled/disabled state |
+| `clear` | Clear console log buffer |
+
+---
+
 ## Configuration
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP and WebSocket server listening port |
 | `NODE_ENV` | `development` | Set to `production` to serve static `dist/` assets instead of Vite middleware |
+| `VELOCITY_DATA_DIR` | `./data` | Persistent storage directory for `config.json`, Hangar JARs, and plugin manifests |
 
 Refer to `.env.example` for optional environment variable scaffolding.
-
----
-
-## Monitoring a Live Velocity Proxy
-
-1. Open **Proxy Target** in the dashboard sidebar.
-2. Enter the reachable proxy hostname/IP and port (default Velocity port `25577`, or `host.docker.internal` when running in Docker alongside a host Velocity process).
-3. Click **Save & Apply Target**.
-
-> **Protection for Monitored Servers:** Automated background SLP polling pauses when no dashboard clients are connected and enforces a minimum **5-second** proxy interval (and **10-second** cooldown for backend nodes) with cached DNS resolution so monitored Velocity and Paper instances do not hit connection throttling.
-
----
-
-## Console Commands
-
-In the **Terminal** tab, you can execute built-in diagnostic commands directly:
-
-| Command | Description |
-| --- | --- |
-| `help` | List all supported console commands |
-| `glist` | Show online player counts and SLP sample roster across proxy and backend nodes |
-| `ping [node]` | Run an immediate TCP SLP probe against the proxy target or backend node(s) |
-| `velocity info` | Display probed proxy version, status, uptime, protocol, and measured RTT |
-| `velocity plugins` | List installed Hangar plugins and enabled/disabled state |
-| `clear` | Clear console log buffer |
 
 ---
 
@@ -150,8 +159,11 @@ In the **Terminal** tab, you can execute built-in diagnostic commands directly:
 
 ## Security & Safeguards
 
-- **Confined Plugin Storage & Integrity** — Hangar plugin downloads are restricted to official `hangar.papermc.io` / `hangarcdn.papermc.io` HTTPS endpoints, streamed with a 50 MB size cap, verified against SHA-256 checksums, and strictly confined inside `data/plugins/`.
-- **Target Validation** — TCP SLP probes block cloud metadata and link-local IP ranges (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`, `::`) prior to opening sockets and enforce hard timeouts and response size caps.
+- **Authenticated Control Plane** — All management, telemetry, plugin, and bridge token endpoints require a valid admin session (`scrypt` salted password hashing + HMAC-signed tokens + login rate limiting).
+- **Authenticated Velocity Bridge** — Outbound WebSocket connections from `VelocityManagerBridge` are verified with constant-time SHA-256 comparison against a 256-bit random `vm_br_...` secret token that can be rotated at any time.
+- **Protected Backups** — Exported configuration backups encrypt sensitive credentials cleanly while excluding raw unencrypted secrets unless authenticated.
+- **Confined Plugin Storage & Integrity** — Hangar plugin downloads are restricted to official `hangar.papermc.io` / `hangarcdn.papermc.io` HTTPS endpoints, capped at 50 MB, verified against SHA-256 checksums, and confined inside `data/plugins/`.
+- **Target Validation** — Health checks validate hosts before opening sockets and block cloud metadata / link-local IP ranges (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`, `::`).
 - **Non-Root Container** — The production Docker image runs under the unprivileged `node` user (`UID 1000`).
 
 ---
@@ -159,5 +171,6 @@ In the **Terminal** tab, you can execute built-in diagnostic commands directly:
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
-- **Backend:** Node.js, Express 4, `ws` WebSockets, Minecraft Java TCP SLP prober
+- **Backend:** Node.js, Express 4, `ws` WebSockets (`/ws` dashboard + `/bridge` Velocity plugin), Minecraft Java TCP health prober
+- **Companion Plugin:** Java 17 / Velocity API 3.3+ (`bridge-plugin/`)
 - **Integrations:** PaperMC Hangar API v1, PaperMC Fill API v3

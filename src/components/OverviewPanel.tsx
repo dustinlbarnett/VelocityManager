@@ -3,9 +3,13 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   ExternalLink,
+  Link2,
   Package,
   PauseCircle,
   RefreshCw,
@@ -20,6 +24,8 @@ interface OverviewPanelProps {
   onCheckAllUpdates: () => Promise<unknown>;
   onUpdatePlugin: (slug: string) => Promise<unknown>;
   onNavigate: (tab: 'nodes' | 'players' | 'plugins' | 'config') => void;
+  onRevealBridgeToken: () => Promise<{ token: string; bridgeUrl: string }>;
+  onDownloadBridgeAsset: (kind: 'jar' | 'bundle' | 'config', filename: string) => Promise<void>;
 }
 
 export function formatUptime(seconds: number): string {
@@ -39,6 +45,8 @@ export function OverviewPanel({
   onCheckAllUpdates,
   onUpdatePlugin,
   onNavigate,
+  onRevealBridgeToken,
+  onDownloadBridgeAsset,
 }: OverviewPanelProps) {
   const {
     config,
@@ -53,18 +61,58 @@ export function OverviewPanel({
     plugins,
     velocityUpdate,
     lastProbeError,
+    bridge,
   } = state;
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatingSlug, setUpdatingSlug] = useState<string | null>(null);
+  const [copiedItem, setCopiedItem] = useState<'url' | 'token' | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [downloadingKind, setDownloadingKind] = useState<'jar' | 'bundle' | 'config' | null>(null);
 
   const outdatedPlugins = plugins.filter((p) => p.updateAvailable);
   const hasAnyOutdated = velocityUpdate.outdated || outdatedPlugins.length > 0;
 
+  const handleCopyUrl = async () => {
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(bridge.bridgeUrl);
+      setCopiedItem('url');
+      window.setTimeout(() => setCopiedItem((prev) => (prev === 'url' ? null : prev)), 2000);
+    } catch {
+      setCopyError('Clipboard unavailable — open Server & Bridge to copy manually.');
+    }
+  };
+
+  const handleCopyToken = async () => {
+    setCopyError(null);
+    try {
+      const { token } = await onRevealBridgeToken();
+      await navigator.clipboard.writeText(token);
+      setCopiedItem('token');
+      window.setTimeout(() => setCopiedItem((prev) => (prev === 'token' ? null : prev)), 2000);
+    } catch (err) {
+      setCopyError(err instanceof Error ? err.message : 'Unable to copy bridge token');
+    }
+  };
+
+  const handleDownload = async (kind: 'jar' | 'bundle' | 'config', filename: string) => {
+    setDownloadingKind(kind);
+    try {
+      await onDownloadBridgeAsset(kind, filename);
+    } finally {
+      setDownloadingKind(null);
+    }
+  };
+
   const statusMeta = {
-    online: { label: 'Reachable', color: 'text-emerald-600 dark:text-emerald-400', Icon: CheckCircle2 },
-    pending: { label: 'Awaiting Probe', color: 'text-amber-600 dark:text-amber-400', Icon: Clock },
-    paused: { label: 'Paused', color: 'text-slate-600 dark:text-slate-400', Icon: PauseCircle },
+    online: {
+      label: bridge.connected ? 'Managed · Online' : 'Port Reachable',
+      color: 'text-emerald-600 dark:text-emerald-400',
+      Icon: CheckCircle2,
+    },
+    pending: { label: 'Awaiting Check', color: 'text-amber-600 dark:text-amber-400', Icon: Clock },
+    paused: { label: 'Checks Paused', color: 'text-slate-600 dark:text-slate-400', Icon: PauseCircle },
     unreachable: { label: 'Unreachable', color: 'text-rose-600 dark:text-rose-400', Icon: AlertTriangle },
   }[status];
 
@@ -81,12 +129,92 @@ export function OverviewPanel({
 
   return (
     <div className="space-y-6">
+      {!bridge.connected && (
+        <div className="bg-white dark:bg-[#111724] border border-amber-300/80 dark:border-amber-700/60 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <Link2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>Pair Your Velocity Server via Management Bridge</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Install <span className="font-mono">VelocityManagerBridge</span> in your Velocity <span className="font-mono">plugins/</span> directory and place <span className="font-mono">config.properties</span> inside <span className="font-mono">plugins/velocitymanager-bridge/</span> to enable full server control (live console, player kick/transfer, plugin deployment, and config reload).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('config')}
+              className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Server & Bridge →
+            </button>
+          </div>
+
+          {copyError && (
+            <div className="text-xs text-rose-700 dark:text-rose-300">{copyError}</div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {bridge.hasPrebuiltJar && (
+              <button
+                type="button"
+                disabled={downloadingKind !== null}
+                onClick={() => handleDownload('jar', 'velocitymanager-bridge.jar')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingKind === 'jar' ? 'Downloading...' : 'Download Plugin JAR'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={downloadingKind !== null}
+              onClick={() => handleDownload('bundle', 'velocitymanager-bridge-kit.zip')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                bridge.hasPrebuiltJar
+                  ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              } disabled:opacity-60`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingKind === 'bundle' ? 'Packing ZIP...' : 'Download Bridge Kit (.zip)'}
+            </button>
+            <button
+              type="button"
+              disabled={downloadingKind !== null}
+              onClick={() => handleDownload('config', 'config.properties')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              config.properties
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyUrl}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors cursor-pointer"
+            >
+              {copiedItem === 'url' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedItem === 'url' ? 'Copied URL' : 'Copy Bridge URL'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyToken}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors cursor-pointer"
+            >
+              {copiedItem === 'token' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedItem === 'token' ? 'Copied Token' : 'Copy Bridge Token'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {lastProbeError && status === 'unreachable' && (
         <div className="flex items-center justify-between gap-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 rounded-xl px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>
-              TCP SLP probe unreachable for <span className="font-mono">{config.host}:{config.port}</span>: {lastProbeError}
+              Managed Velocity server unreachable at <span className="font-mono">{config.host}:{config.port}</span>: {lastProbeError}
             </span>
           </div>
           <button
@@ -94,7 +222,7 @@ export function OverviewPanel({
             onClick={() => onNavigate('config')}
             className="text-xs font-medium text-rose-800 dark:text-rose-200 underline underline-offset-4 hover:text-rose-950 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Configure Target
+            Server & Bridge
           </button>
         </div>
       )}
@@ -103,8 +231,8 @@ export function OverviewPanel({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Proxy Reachability</span>
-            <span className="font-mono">TCP SLP</span>
+            <span>Server Status</span>
+            <span className="font-mono">{bridge.connected ? 'Bridge' : 'Health Check'}</span>
           </div>
           <div className="mt-2.5 flex items-center gap-2">
             <StatusIcon className={`w-5 h-5 ${statusMeta.color}`} />
@@ -119,13 +247,13 @@ export function OverviewPanel({
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Online Players</span>
+            <span>Connected Players</span>
             <button
               type="button"
               onClick={() => onNavigate('players')}
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
             >
-              View Sample
+              Manage Players
             </button>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
@@ -204,9 +332,9 @@ export function OverviewPanel({
 
         <div className="lg:col-span-4 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 flex flex-col justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Endpoint SLP Snapshot</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Velocity Server Snapshot</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
-              {config.version || 'Waiting for first successful SLP response'}
+              {config.version || 'Waiting for Velocity bridge or health check'}
             </p>
 
             <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800/80 text-sm">
@@ -231,13 +359,25 @@ export function OverviewPanel({
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Sampled Players</span>
+                <span className="text-slate-600 dark:text-slate-400">Tracked Players</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {players.length}
+                  {bridge.connected ? players.length : 'Bridge offline'}
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Last Probe</span>
+                <span className="text-slate-600 dark:text-slate-400">Management Bridge</span>
+                <span
+                  className={`font-medium ${
+                    state.bridge.connected
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {state.bridge.connected ? 'Connected' : 'Not Connected'}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Last Health Check</span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {lastProbeAt
                     ? new Date(lastProbeAt).toLocaleTimeString([], {
@@ -261,7 +401,7 @@ export function OverviewPanel({
               onClick={() => onNavigate('config')}
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Configure
+              Server & Bridge
             </button>
           </div>
         </div>
@@ -470,20 +610,20 @@ export function OverviewPanel({
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Server className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Monitored Backend Nodes</h2>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Registered Backend Servers</h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('nodes')}
               className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Manage Nodes
+              Manage Servers
             </button>
           </div>
 
           {backends.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No backend nodes registered yet. Add downstream Paper or Folia nodes to probe them over TCP SLP.
+              No backend servers registered yet. Add downstream servers or connect Management Bridge to import servers from Velocity.
             </div>
           ) : (
             <div className="overflow-x-auto">
