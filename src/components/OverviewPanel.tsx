@@ -422,10 +422,10 @@ export function OverviewPanel({
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                 {!velocityUpdate.currentVersion
-                  ? 'Awaiting proxy version from live SLP probe'
+                  ? 'Awaiting Velocity version from bridge or health check'
                   : velocityUpdate.outdated
-                  ? 'Velocity proxy core update available'
-                  : 'Velocity proxy core is current'}{' '}
+                  ? 'Velocity server update available'
+                  : 'Velocity server is up to date'}{' '}
                 ·{' '}
                 {plugins.length === 0
                   ? 'No Hangar plugins installed'
@@ -475,7 +475,9 @@ export function OverviewPanel({
                 {velocityUpdate.error ? (
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Check unavailable</span>
                 ) : !velocityUpdate.currentVersion ? (
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Not probed yet</span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Not checked yet</span>
+                ) : /^Velocity\s+1\.\d+/i.test(velocityUpdate.currentVersion) ? (
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Protocol range only</span>
                 ) : velocityUpdate.outdated ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400">
                     <ArrowUpCircle className="w-3.5 h-3.5" />
@@ -491,11 +493,16 @@ export function OverviewPanel({
 
               <div className="divide-y divide-slate-200/80 dark:divide-slate-800/70 text-xs">
                 <div className="py-2 flex items-center justify-between gap-3">
-                  <span className="text-slate-600 dark:text-slate-400">Probed Version</span>
+                  <span className="text-slate-600 dark:text-slate-400">Reported Version</span>
                   <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate">
                     {velocityUpdate.currentVersion || '—'}
                   </span>
                 </div>
+                {/^Velocity\s+1\.\d+/i.test(velocityUpdate.currentVersion) && (
+                  <div className="py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    Public status pings report supported Minecraft client versions, not your Velocity build. Pair the Management Bridge to verify your exact Velocity JAR version.
+                  </div>
+                )}
                 <div className="py-2 flex items-center justify-between gap-3">
                   <span className="text-slate-600 dark:text-slate-400">Latest PaperMC Release</span>
                   <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
@@ -505,7 +512,7 @@ export function OverviewPanel({
                 {velocityUpdate.latestBranchVersion &&
                   velocityUpdate.latestBranchVersion !== velocityUpdate.latestVersion && (
                     <div className="py-2 flex items-center justify-between gap-3">
-                      <span className="text-slate-600 dark:text-slate-400">Latest 3.x Branch</span>
+                      <span className="text-slate-600 dark:text-slate-400">Latest Matching Branch</span>
                       <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                         Velocity {velocityUpdate.latestBranchVersion}
                       </span>

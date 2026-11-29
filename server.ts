@@ -157,8 +157,18 @@ async function bootstrap() {
       broadcastAll(messages);
     },
     onSnapshot: (snapshot) => {
+      const prevVersion = engine.getCurrentVersion();
       const { messages, backendsChanged } = engine.applyBridgeSnapshot(snapshot);
       broadcastAll(messages);
+      const nextVersion = engine.getCurrentVersion();
+      if (nextVersion && nextVersion !== prevVersion) {
+        checkVelocityVersion(nextVersion)
+          .then((velStatus) => {
+            engine.setVelocityUpdate(velStatus);
+            broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
+          })
+          .catch(() => undefined);
+      }
       if (backendsChanged && persistedConfig) {
         void updatePersistedProxyAndBackends({
           backends: engine.getPersistedSnapshot().backends,

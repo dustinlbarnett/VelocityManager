@@ -12,25 +12,62 @@ interface FillBuild {
   time?: string;
 }
 
-function parseCurrentVelocityString(raw: string): {
+interface ParsedVelocityVersion {
   version: string;
+  semver: [number, number, number] | null;
+  isSnapshot: boolean;
+  isProtocolRange: boolean;
   build: number | null;
   major: string | null;
-} {
+}
+
+function parseSemverTuple(ver: string): [number, number, number] | null {
+  const m = ver.match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+}
+
+function compareSemverTuple(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+export function parseCurrentVelocityString(raw: string): ParsedVelocityVersion {
   const cleaned = raw.replace(/^Velocity\s+/i, '').trim();
-  const buildMatch = cleaned.match(/(?:\(b?(\d+)\)|#(\d+)|-(\d+))$/i);
-  const build = buildMatch
-    ? Number(buildMatch[1] || buildMatch[2] || buildMatch[3])
+
+  // TCP SLP pings from Velocity report the supported Minecraft client range (e.g. "1.7.2-1.21.11"),
+  // not Velocity's own software version/build.
+  const isProtocolRange =
+    /^\d+\.\d+(?:\.\d+)?-\d+\.\d+(?:\.\d+)?$/i.test(cleaned) ||
+    /^1\.\d+(?:\.\d+)?-1\.\d+/i.test(cleaned);
+
+  const gitBuildMatch = cleaned.match(/\(\s*git-[a-z0-9]+-b(\d+)\s*\)$/i);
+  const directBuildMatch = cleaned.match(/(?:\(\s*b?(\d+)\s*\)|#(\d+)|-(\d+))$/i);
+  const build = gitBuildMatch
+    ? Number(gitBuildMatch[1])
+    : directBuildMatch
+    ? Number(directBuildMatch[1] || directBuildMatch[2] || directBuildMatch[3])
     : null;
+
   const versionOnly = cleaned
-    .replace(/\s*\(b?\d+\)\s*$/i, '')
+    .replace(/\s*\(\s*git-[a-z0-9]+-b\d+\s*\)\s*$/i, '')
+    .replace(/\s*\(\s*b?\d+\s*\)\s*$/i, '')
     .replace(/\s*#\d+\s*$/i, '')
+    .replace(/(-\d+)$/i, '')
     .trim();
-  const majorMatch = versionOnly.match(/^(\d+)\./);
+
+  const semver = parseSemverTuple(versionOnly);
+  const major = semver ? `${semver[0]}.0.0` : null;
+
   return {
     version: versionOnly || cleaned,
-    build: Number.isFinite(build) ? build : null,
-    major: majorMatch ? `${majorMatch[1]}.0.0` : null,
+    semver,
+    isSnapshot: versionOnly.toUpperCase().includes('SNAPSHOT'),
+    isProtocolRange,
+    build: build !== null && Number.isFinite(build) ? build : null,
+    major,
   };
 }
 
@@ -38,6 +75,11 @@ function pickLatestStable(list: string[]): string | null {
   if (!Array.isArray(list) || list.length === 0) return null;
   const stable = list.find((v) => !v.toUpperCase().includes('SNAPSHOT'));
   return stable || list[0] || null;
+}
+
+function pickLatestAny(list: string[]): string | null {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  return list[0] || null;
 }
 
 async function fetchLatestBuildId(version: string): Promise<number | null> {
@@ -88,11 +130,23 @@ export async function checkVelocityVersion(
       b.localeCompare(a, undefined, { numeric: true })
     );
     const topFamily = familyKeys[0];
-    const latestOverallVer = topFamily ? pickLatestStable(versionsMap[topFamily] || []) : null;
+    const topFamilyList = topFamily ? versionsMap[topFamily] || [] : [];
+
+    // If the user is running a SNAPSHOT build, compare against the latest build in the top family
+    // (including snapshot channel if newer); otherwise compare against the latest stable release.
+    const latestStableVer = pickLatestStable(topFamilyList);
+    const latestOverallVer = parsed.isSnapshot
+      ? pickLatestAny(topFamilyList) ?? latestStableVer
+      : latestStableVer;
 
     const branchKey =
-      parsed.major && versionsMap[parsed.major] ? parsed.major : topFamily;
-    const latestBranchVer = branchKey ? pickLatestStable(versionsMap[branchKey] || []) : null;
+      !parsed.isProtocolRange && parsed.major && versionsMap[parsed.major]
+        ? parsed.major
+        : topFamily;
+    const branchList = branchKey ? versionsMap[branchKey] || [] : [];
+    const latestBranchVer = parsed.isSnapshot
+      ? pickLatestAny(branchList) ?? pickLatestStable(branchList)
+      : pickLatestStable(branchList);
 
     const [overallBuild, branchBuild] = await Promise.all([
       latestOverallVer ? fetchLatestBuildId(latestOverallVer) : Promise.resolve(null),
@@ -111,16 +165,32 @@ export async function checkVelocityVersion(
         : formatVer(latestBranchVer, branchBuild);
 
     const hasCurrentVersion = Boolean(currentRawVersion.trim());
-    const sameVersion =
-      hasCurrentVersion &&
-      Boolean(latestOverallVer) &&
-      parsed.version.toLowerCase() === latestOverallVer!.toLowerCase();
-    const sameBuild =
-      sameVersion &&
-      (overallBuild === null || parsed.build === null || parsed.build >= overallBuild);
+    let outdated = false;
 
-    const outdated =
-      hasCurrentVersion && Boolean(latestOverallVer) && !(sameVersion && sameBuild);
+    if (hasCurrentVersion && !parsed.isProtocolRange && latestOverallVer) {
+      const targetSemver = parseSemverTuple(latestOverallVer);
+      const sameVersionString =
+        parsed.version.toLowerCase() === latestOverallVer.toLowerCase();
+
+      if (sameVersionString) {
+        outdated =
+          overallBuild !== null && parsed.build !== null && parsed.build < overallBuild;
+      } else if (parsed.semver && targetSemver) {
+        const cmp = compareSemverTuple(parsed.semver, targetSemver);
+        if (cmp < 0) {
+          outdated = true;
+        } else if (cmp > 0) {
+          outdated = false;
+        } else {
+          // Equal X.Y.Z where one is -SNAPSHOT and the other is release:
+          // release (4.3.1) is newer than 4.3.1-SNAPSHOT, whereas 4.3.1 is not older than 4.3.1-SNAPSHOT.
+          const targetIsSnap = latestOverallVer.toUpperCase().includes('SNAPSHOT');
+          outdated = parsed.isSnapshot && !targetIsSnap;
+        }
+      } else {
+        outdated = true;
+      }
+    }
 
     return {
       currentVersion: currentRawVersion,

@@ -1069,9 +1069,11 @@ export class VelocityTelemetryEngine {
       this.status = 'online';
       this.onlineSince = this.onlineSince ?? probeEnd;
       this.lastProbeError = null;
-      this.config.version = probe.version || '';
-      this.config.motd = probe.motd || '';
-      this.config.maxPlayers = probe.maxPlayers || 0;
+      if (!this.bridge.connected && probe.version) {
+        this.config.version = probe.version;
+      }
+      this.config.motd = probe.motd || this.config.motd;
+      this.config.maxPlayers = probe.maxPlayers || this.config.maxPlayers;
 
       const rtt = probe.latencyMs;
       if (this.percentilesDirty || this.lastRtt !== rtt) {
