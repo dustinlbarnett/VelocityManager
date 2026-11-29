@@ -29,13 +29,12 @@ export default function App() {
     wsState,
     actionError,
     clearError,
-    performProxyAction,
+    probeNow,
+    setMonitoringPaused,
     updateProxyConfig,
     addBackendNode,
     pingBackendNode,
     removeBackendNode,
-    transferPlayer,
-    kickPlayer,
     installPlugin,
     togglePlugin,
     updatePlugin,
@@ -44,11 +43,11 @@ export default function App() {
     sendConsoleCommand,
     clearConsoleLogs,
     checkAllUpdates,
-    upgradeVelocityProxy,
   } = useVelocitySocket();
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [probingNow, setProbingNow] = useState(false);
   const { theme, toggleTheme } = useTheme();
 
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof Activity; count?: number }> = [
@@ -65,6 +64,15 @@ export default function App() {
   const selectTab = (tab: NavTab) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+  };
+
+  const handleProbeNow = async () => {
+    setProbingNow(true);
+    try {
+      await probeNow();
+    } finally {
+      setProbingNow(false);
+    }
   };
 
   return (
@@ -133,7 +141,7 @@ export default function App() {
 
         <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
           <div className="font-medium text-slate-800 dark:text-slate-300 truncate">
-            {state?.config.name || 'velocity-edge-01'}
+            {state?.config.name || 'Velocity Proxy'}
           </div>
           <div className="font-mono tabular-nums text-slate-500 truncate">
             {state ? `${state.config.host}:${state.config.port}` : 'Connecting...'}
@@ -182,7 +190,9 @@ export default function App() {
           <div className="flex items-center gap-3 shrink-0">
             <span className="hidden sm:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
               {wsState === 'connected'
-                ? `Live · ${(state?.config.probeIntervalMs ?? 1500) / 1000}s`
+                ? state?.status === 'paused'
+                  ? 'Paused'
+                  : `Live · ${(state?.config.probeIntervalMs ?? 5000) / 1000}s`
                 : 'Syncing...'}
             </span>
             <button
@@ -206,12 +216,12 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => performProxyAction('reload')}
-              disabled={!state || state.status === 'offline'}
+              onClick={handleProbeNow}
+              disabled={!state || probingNow}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${state?.status === 'reloading' ? 'animate-spin' : ''}`} />
-              Reload Proxy
+              <RefreshCw className={`w-3.5 h-3.5 ${probingNow ? 'animate-spin' : ''}`} />
+              Probe Now
             </button>
           </div>
         </header>
@@ -248,7 +258,6 @@ export default function App() {
               onPingNode={pingBackendNode}
               onCheckAllUpdates={checkAllUpdates}
               onUpdatePlugin={updatePlugin}
-              onUpgradeProxy={upgradeVelocityProxy}
               onNavigate={(tab) => setActiveTab(tab)}
             />
           ) : activeTab === 'nodes' ? (
@@ -262,8 +271,6 @@ export default function App() {
             <PlayersPanel
               players={state.players}
               backends={state.backends}
-              onTransferPlayer={transferPlayer}
-              onKickPlayer={kickPlayer}
             />
           ) : activeTab === 'plugins' ? (
             <HangarPluginsPanel
@@ -287,7 +294,8 @@ export default function App() {
               config={state.config}
               status={state.status}
               onUpdateConfig={updateProxyConfig}
-              onProxyAction={performProxyAction}
+              onProbeNow={probeNow}
+              onSetMonitoringPaused={setMonitoringPaused}
             />
           )}
         </main>

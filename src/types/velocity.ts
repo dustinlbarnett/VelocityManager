@@ -1,12 +1,10 @@
-export type ProxyStatus = 'online' | 'reloading' | 'offline' | 'unreachable';
-export type TelemetryMode = 'managed' | 'external';
+export type ProxyStatus = 'pending' | 'online' | 'paused' | 'unreachable';
 
 export interface LatencyPoint {
   timestamp: number;
   avgMs: number;
   p95Ms: number;
   p99Ms: number;
-  proxyOverheadMs: number;
   onlinePlayers: number;
 }
 
@@ -17,14 +15,7 @@ export interface ProxyMetrics {
   p50LatencyMs: number;
   p95LatencyMs: number;
   p99LatencyMs: number;
-  proxyOverheadMs: number;
-  activeConnections: number;
-  packetsInPerSec: number;
-  packetsOutPerSec: number;
-  bandwidthMbps: number;
-  cpuPercent: number;
-  memoryUsedMb: number;
-  memoryMaxMb: number;
+  protocol: number;
 }
 
 export interface BackendServer {
@@ -36,10 +27,9 @@ export interface BackendServer {
   onlinePlayers: number;
   maxPlayers: number;
   latencyMs: number;
-  tps: number;
+  protocol: number;
   version: string;
   motd: string;
-  isExternalProbe: boolean;
   lastCheckedAt: number;
   lastError?: string;
 }
@@ -49,15 +39,12 @@ export interface ConnectedPlayer {
   username: string;
   server: string;
   latencyMs: number;
-  clientBrand: string;
   protocolVersion: string;
-  connectedAt: number;
-  region: string;
+  firstSeenAt: number;
 }
 
 export interface ProxyConfig {
   name: string;
-  mode: TelemetryMode;
   host: string;
   port: number;
   motd: string;
@@ -139,8 +126,9 @@ export interface HangarVersionInfo {
 export interface VelocityDashboardState {
   config: ProxyConfig;
   status: ProxyStatus;
-  startedAt: number;
+  onlineSince: number | null;
   uptimeSeconds: number;
+  lastProbeAt: number | null;
   lastProbeError: string | null;
   metrics: ProxyMetrics;
   latencyHistory: LatencyPoint[];
@@ -180,8 +168,9 @@ export interface PluginsDelta {
 
 export interface ProxyStatusPayload {
   status: ProxyStatus;
-  startedAt?: number;
+  onlineSince?: number | null;
   uptimeSeconds?: number;
+  lastProbeAt?: number | null;
   lastProbeError?: string | null;
   metrics?: Partial<ProxyMetrics>;
   configPatch?: Partial<ProxyConfig>;
@@ -189,10 +178,12 @@ export interface ProxyStatusPayload {
 
 export interface TelemetryTickDelta {
   status?: ProxyStatus;
+  onlineSince?: number | null;
   uptimeSeconds?: number;
+  lastProbeAt?: number | null;
   lastProbeError?: string | null;
   metrics?: Partial<ProxyMetrics>;
-  latencyPoint: LatencyPoint;
+  latencyPoint?: LatencyPoint;
   backends?: BackendsDelta;
   players?: PlayersDelta;
   configPatch?: Partial<ProxyConfig>;

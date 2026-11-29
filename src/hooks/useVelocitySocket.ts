@@ -152,11 +152,15 @@ export function useVelocitySocket() {
           setState((prev) => {
             if (!prev) return prev;
             const d = msg.payload;
-            const nextHistory = [...prev.latencyHistory, d.latencyPoint].slice(-60);
+            const nextHistory = d.latencyPoint
+              ? [...prev.latencyHistory, d.latencyPoint].slice(-60)
+              : prev.latencyHistory;
             return {
               ...prev,
               status: d.status ?? prev.status,
+              onlineSince: d.onlineSince !== undefined ? d.onlineSince : prev.onlineSince,
               uptimeSeconds: d.uptimeSeconds ?? prev.uptimeSeconds,
+              lastProbeAt: d.lastProbeAt !== undefined ? d.lastProbeAt : prev.lastProbeAt,
               lastProbeError:
                 d.lastProbeError !== undefined ? d.lastProbeError : prev.lastProbeError,
               metrics: d.metrics ? { ...prev.metrics, ...d.metrics } : prev.metrics,
@@ -173,8 +177,9 @@ export function useVelocitySocket() {
             return {
               ...prev,
               status: p.status,
-              startedAt: p.startedAt ?? prev.startedAt,
+              onlineSince: p.onlineSince !== undefined ? p.onlineSince : prev.onlineSince,
               uptimeSeconds: p.uptimeSeconds ?? prev.uptimeSeconds,
+              lastProbeAt: p.lastProbeAt !== undefined ? p.lastProbeAt : prev.lastProbeAt,
               lastProbeError:
                 p.lastProbeError !== undefined ? p.lastProbeError : prev.lastProbeError,
               metrics: p.metrics ? { ...prev.metrics, ...p.metrics } : prev.metrics,
@@ -286,11 +291,19 @@ export function useVelocitySocket() {
     return data as T;
   }, []);
 
-  const performProxyAction = useCallback(
-    (action: 'reload' | 'restart' | 'start' | 'stop') =>
-      requestJson('/api/proxy/action', {
+  const probeNow = useCallback(
+    () =>
+      requestJson<{ ok: boolean; state: VelocityDashboardState }>('/api/proxy/probe', {
         method: 'POST',
-        body: JSON.stringify({ action }),
+      }),
+    [requestJson]
+  );
+
+  const setMonitoringPaused = useCallback(
+    (paused: boolean) =>
+      requestJson<{ ok: boolean; state: VelocityDashboardState }>('/api/proxy/monitoring', {
+        method: 'POST',
+        body: JSON.stringify({ paused }),
       }),
     [requestJson]
   );
@@ -305,7 +318,7 @@ export function useVelocitySocket() {
   );
 
   const addBackendNode = useCallback(
-    (input: { name: string; host: string; port: number; maxPlayers: number; isExternalProbe: boolean }) =>
+    (input: { name: string; host: string; port: number; maxPlayers: number }) =>
       requestJson<{ ok: boolean; node: BackendServer }>('/api/backends', {
         method: 'POST',
         body: JSON.stringify(input),
@@ -325,23 +338,6 @@ export function useVelocitySocket() {
     (id: string) =>
       requestJson(`/api/backends/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-      }),
-    [requestJson]
-  );
-
-  const transferPlayer = useCallback(
-    (uuid: string, server: string) =>
-      requestJson(`/api/players/${encodeURIComponent(uuid)}/transfer`, {
-        method: 'POST',
-        body: JSON.stringify({ server }),
-      }),
-    [requestJson]
-  );
-
-  const kickPlayer = useCallback(
-    (uuid: string) =>
-      requestJson(`/api/players/${encodeURIComponent(uuid)}/kick`, {
-        method: 'POST',
       }),
     [requestJson]
   );
@@ -425,27 +421,18 @@ export function useVelocitySocket() {
     [requestJson]
   );
 
-  const upgradeVelocityProxy = useCallback(
-    () =>
-      requestJson('/api/proxy/upgrade', {
-        method: 'POST',
-      }),
-    [requestJson]
-  );
-
   return {
     state,
     wsState,
     lastUpdatedAt,
     actionError,
     clearError: () => setActionError(null),
-    performProxyAction,
+    probeNow,
+    setMonitoringPaused,
     updateProxyConfig,
     addBackendNode,
     pingBackendNode,
     removeBackendNode,
-    transferPlayer,
-    kickPlayer,
     installPlugin,
     togglePlugin,
     updatePlugin,
@@ -454,6 +441,5 @@ export function useVelocitySocket() {
     sendConsoleCommand,
     clearConsoleLogs,
     checkAllUpdates,
-    upgradeVelocityProxy,
   };
 }

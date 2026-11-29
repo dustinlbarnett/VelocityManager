@@ -492,19 +492,3 @@ export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
   await writeManifest(updated);
   return updated;
 }
-
-export async function seedDefaultPluginsIfEmpty(): Promise<InstalledPlugin[]> {
-  const existing = await readManifest();
-  if (existing.length > 0) return existing;
-
-  // Bootstrap 3 widely-used Velocity plugins directly from Hangar on first startup
-  const starterSlugs = ['ViaVersion', 'MiniMOTD', 'floodgate'];
-  for (const slug of starterSlugs) {
-    try {
-      await installHangarPlugin(slug);
-    } catch {
-      // Non-fatal if Hangar is momentarily unreachable during boot
-    }
-  }
-  return readManifest();
-}

@@ -91,11 +91,10 @@ Then uncomment the host bind mount in `compose.yaml` (or pass `-v /opt/velocity/
 
 In the dashboard under **Proxy Target**:
 
-- **Remote Velocity Proxy**: Choose **External Velocity Proxy (Live TCP SLP)** and enter the proxy's reachable hostname/IP and port (default Velocity port `25577`).
+- **Remote Velocity Proxy**: Enter the proxy's reachable hostname/IP and port (default Velocity port `25577`).
 - **Velocity Running on the Same Debian Host**: Use `host.docker.internal` as the host and port `25577` (enabled by `host.docker.internal:host-gateway` in `compose.yaml` and the `docker run` example above).
-- **Local Managed Mode**: Runs out of the box with no external proxy required.
 
-*(Note: External SLP polling enforces a minimum 5-second interval to prevent connection throttling on monitored Velocity servers.)*
+*(Note: Background TCP SLP polling pauses when no browser dashboard is open and enforces a minimum 5-second interval to prevent connection throttling on monitored Velocity servers.)*
 
 ---
 

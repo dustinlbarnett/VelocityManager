@@ -6,9 +6,9 @@ import type { WsServerMessage } from './src/types/velocity.ts';
 import {
   checkAllPluginUpdates,
   getHangarProjectVersions,
+  getInstalledPlugins,
   installHangarPlugin,
   searchHangarProjects,
-  seedDefaultPluginsIfEmpty,
   togglePluginEnabled,
   uninstallPlugin,
 } from './server/hangarService.ts';
@@ -22,12 +22,10 @@ async function bootstrap() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  const initialPlugins = await seedDefaultPluginsIfEmpty();
+  const initialPlugins = await getInstalledPlugins();
   let broadcast: (message: WsServerMessage) => void = () => undefined;
 
-  const engine = new VelocityTelemetryEngine(initialPlugins, (statusPayload) => {
-    broadcast({ type: 'proxy:status', payload: statusPayload });
-  });
+  const engine = new VelocityTelemetryEngine(initialPlugins);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
@@ -74,12 +72,13 @@ async function bootstrap() {
     return false;
   };
 
-  // Rate-limited recursive scheduler pushing incremental telemetry deltas;
+  // Rate-limited recursive scheduler pushing real TCP SLP telemetry deltas;
   // pauses automatically when no dashboard clients are connected.
   const telemetryScheduler = new RateLimitedTelemetryScheduler({
     intervalMs: engine.getProbeIntervalMs(),
-    minIntervalMs: engine.getMode() === 'external' ? 5_000 : 1_000,
+    minIntervalMs: 5_000,
     onTick: async () => {
+      const prevVersion = engine.getCurrentVersion();
       const tick = await engine.tick();
       if (wss.clients.size > 0) {
         broadcast({
@@ -92,6 +91,15 @@ async function bootstrap() {
         if (tick.newLog) {
           broadcast({ type: 'log:new', payload: tick.newLog });
         }
+      }
+      const nextVersion = engine.getCurrentVersion();
+      if (nextVersion && nextVersion !== prevVersion) {
+        checkVelocityVersion(nextVersion)
+          .then((velStatus) => {
+            engine.setVelocityUpdate(velStatus);
+            broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
+          })
+          .catch(() => undefined);
       }
     },
     onError: (err) => {
@@ -119,7 +127,7 @@ async function bootstrap() {
     };
     ws.send(JSON.stringify(initPayload));
 
-    if (wasIdle) {
+    if (wasIdle && engine.getState().status !== 'paused') {
       void telemetryScheduler.resume(true);
     }
   });
@@ -159,7 +167,7 @@ async function bootstrap() {
     }
   });
 
-  // Run initial background check against PaperMC Fill v3 and Hangar API and push incremental deltas
+  // Run initial background check against PaperMC Fill v3 and Hangar API
   Promise.all([
     checkVelocityVersion(engine.getCurrentVersion()),
     checkAllPluginUpdates().catch(() => initialPlugins),
@@ -183,37 +191,28 @@ async function bootstrap() {
     res.json(engine.getState());
   });
 
-  // Proxy actions & target configuration
-  app.post('/api/proxy/action', (req, res) => {
-    const action = req.body?.action;
-    if (action !== 'reload' && action !== 'restart' && action !== 'start' && action !== 'stop') {
-      res.status(400).json({ error: 'Invalid proxy action' });
-      return;
-    }
-    const { messages } = engine.performProxyAction(action);
-    broadcastAll(messages);
-    res.json({ ok: true, state: engine.getState() });
-  });
-
-  app.post('/api/proxy/upgrade', async (_req, res) => {
+  // On-demand SLP probe & monitoring pause/resume
+  app.post('/api/proxy/probe', async (_req, res) => {
     try {
-      if (engine.getMode() !== 'managed') {
-        res.status(400).json({ error: 'Remote external proxies cannot be upgraded from this panel.' });
-        return;
-      }
-      const latest = await checkVelocityVersion(engine.getCurrentVersion());
-      if (!latest.latestVersion) {
-        res.status(502).json({ error: latest.error || 'Could not resolve latest Velocity release from PaperMC' });
-        return;
-      }
-      const { messages } = engine.applyVelocityUpgrade(latest.latestVersion);
-      broadcastAll(messages);
+      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
       res.json({ ok: true, state: engine.getState() });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Proxy upgrade failed',
+        error: err instanceof Error ? err.message : 'Probe execution failed',
       });
     }
+  });
+
+  app.post('/api/proxy/monitoring', async (req, res) => {
+    const paused = Boolean(req.body?.paused);
+    const { messages } = engine.setMonitoringPaused(paused);
+    broadcastAll(messages);
+    if (paused) {
+      telemetryScheduler.pause();
+    } else if (hasActiveClients()) {
+      await telemetryScheduler.resume(true);
+    }
+    res.json({ ok: true, state: engine.getState() });
   });
 
   app.post('/api/updates/check', async (_req, res) => {
@@ -227,7 +226,13 @@ async function bootstrap() {
       const pluginsDelta = engine.setPlugins(allPlugins);
 
       const outdatedPlugins = allPlugins.filter((p) => p.updateAvailable).length;
-      const summary = `${velStatus.outdated ? 'Velocity update available' : 'Velocity up to date'} · ${outdatedPlugins} plugin update${outdatedPlugins === 1 ? '' : 's'} available`;
+      const summary = `${
+        !velStatus.currentVersion
+          ? 'Latest Velocity build fetched from PaperMC'
+          : velStatus.outdated
+          ? 'Velocity update available'
+          : 'Velocity up to date'
+      } · ${outdatedPlugins} plugin update${outdatedPlugins === 1 ? '' : 's'} available`;
       const evt = engine.addEvent(
         'proxy',
         velStatus.outdated || outdatedPlugins > 0 ? 'warning' : 'success',
@@ -250,21 +255,19 @@ async function bootstrap() {
 
   app.put('/api/proxy/config', async (req, res) => {
     try {
-      const prevState = engine.getState().config;
-      const updated = await engine.updateConfig(req.body || {});
-      const targetChanged =
-        prevState.mode !== updated.mode ||
-        prevState.host !== updated.host ||
-        prevState.port !== updated.port;
+      const { config: updated, targetChanged, messages } = await engine.updateConfig(req.body || {});
 
       telemetryScheduler.configure({
         intervalMs: updated.probeIntervalMs,
-        minIntervalMs: updated.mode === 'external' ? 5_000 : 1_000,
+        minIntervalMs: 5_000,
       });
 
-      broadcast({ type: 'config:updated', payload: updated });
-      // Trigger serialized rate-limited tick through the scheduler so no concurrent probes occur
-      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: targetChanged });
+      broadcastAll(messages);
+      if (hasActiveClients()) {
+        await telemetryScheduler.resume(targetChanged);
+      } else if (targetChanged) {
+        await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
+      }
       res.json({ ok: true, config: updated, state: engine.getState() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid proxy config' });
@@ -278,8 +281,7 @@ async function bootstrap() {
         name: String(req.body?.name || ''),
         host: String(req.body?.host || ''),
         port: Number(req.body?.port || 25565),
-        maxPlayers: Number(req.body?.maxPlayers || 100),
-        isExternalProbe: Boolean(req.body?.isExternalProbe),
+        maxPlayers: Number(req.body?.maxPlayers || 0),
       });
       broadcastAll(messages);
       res.status(201).json({ ok: true, node });
@@ -305,30 +307,6 @@ async function bootstrap() {
       res.json({ ok: true });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Backend node not found' });
-    }
-  });
-
-  // Player session actions
-  app.post('/api/players/:uuid/transfer', (req, res) => {
-    try {
-      const { player, messages } = engine.transferPlayer(
-        req.params.uuid,
-        String(req.body?.server || '')
-      );
-      broadcastAll(messages);
-      res.json({ ok: true, player });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Transfer failed' });
-    }
-  });
-
-  app.post('/api/players/:uuid/kick', (req, res) => {
-    try {
-      const { username, messages } = engine.kickPlayer(req.params.uuid);
-      broadcastAll(messages);
-      res.json({ ok: true, username });
-    } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'Player not found' });
     }
   });
 

@@ -13,10 +13,10 @@ interface TerminalPanelProps {
 const QUICK_COMMANDS = [
   'help',
   'glist',
+  'ping',
   'velocity info',
   'velocity plugins',
-  'ping',
-  'velocity reload',
+  'clear',
 ];
 
 export function TerminalPanel({
@@ -134,7 +134,7 @@ export function TerminalPanel({
               className={
                 status === 'online'
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : status === 'reloading'
+                  : status === 'pending' || status === 'paused'
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-rose-600 dark:text-rose-400'
               }
@@ -272,7 +272,7 @@ export function TerminalPanel({
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder='Enter Velocity command (e.g. "help", "glist", "send Astrid_MC survival-smp", "velocity plugins")'
+            placeholder='Enter command (e.g. "help", "glist", "ping", "velocity info", "velocity plugins")'
             className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
           />
           <button

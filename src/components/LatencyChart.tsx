@@ -18,7 +18,7 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
   const plotH = height - pad.top - pad.bottom;
 
   const { maxVal, yTicks, avgPath, areaPath, p95Path, p99Path, points } = useMemo(() => {
-    const slice = data.length > 0 ? data : [{ timestamp: Date.now(), avgMs: 0, p95Ms: 0, p99Ms: 0, proxyOverheadMs: 0, onlinePlayers: 0 }];
+    const slice = data.length > 0 ? data : [{ timestamp: Date.now(), avgMs: 0, p95Ms: 0, p99Ms: 0, onlinePlayers: 0 }];
     const peak = Math.max(
       25,
       ...slice.map((d) => Math.max(d.avgMs, showP99 ? d.p99Ms : 0, showP95 ? d.p95Ms : 0))
@@ -129,10 +129,12 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
       </div>
 
       <div className="relative w-full">
-        {isOffline && (
+        {(isOffline || data.length === 0) && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-[#0A0E17]/60 rounded-lg">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Proxy telemetry paused while server is offline
+              {isOffline
+                ? 'Telemetry polling is paused'
+                : 'No live TCP SLP latency samples recorded yet'}
             </span>
           </div>
         )}

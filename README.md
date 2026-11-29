@@ -13,12 +13,12 @@ VelocityManager monitors proxy health, player counts, and P50/P95/P99 latency me
 
 ## Features
 
-- **Real-Time WebSocket Telemetry** — Pushes proxy operating status, player counts, throughput, memory/CPU metrics, and live latency time-series (`Avg`, `P95`, `P99`) over `/ws` with automatic reconnect and stale-socket heartbeat pruning.
-- **Velocity & Plugin Update Tracking** — Queries the **PaperMC Fill v3 API** (`fill.papermc.io`) and **Hangar API v1** to surface outdated Velocity builds or plugins right on the Overview screen, with one-click check and update actions.
+- **Real-Time WebSocket Telemetry** — Pushes proxy reachability, live player counts, protocol version, and measured RTT latency time-series (`Avg`, `P95`, `P99`) over `/ws` with automatic reconnect, pause-when-idle scheduling, and stale-socket heartbeat pruning.
+- **Velocity & Plugin Update Tracking** — Queries the **PaperMC Fill v3 API** (`fill.papermc.io`) and **Hangar API v1** to surface outdated Velocity builds or plugins right on the Overview screen, with one-click check and plugin update actions.
 - **PaperMC Hangar Plugin Manager** — Browse, filter, and search Velocity-compatible plugins on Hangar, inspect Release/Snapshot versions, stream `.jar` downloads directly into `data/plugins/` with SHA-256 verification, toggle enable/disable (`.jar` ↔ `.jar.disabled`), and uninstall cleanly.
-- **Backend Server Matrix & Live TCP SLP Probing** — Monitor backend Paper/Folia/Velocity nodes, run live Minecraft TCP SLP pings (respecting a safe cooldown to avoid throttling monitored servers), and add/remove backend routes.
-- **Stabilized Player Roster** — Alphabetically sorted player directory synced on a calm 10-second cadence so usernames stay readable without jumping around the table, with quick server transfer and kick actions.
-- **Interactive Console Terminal** — Live-streaming Velocity console log viewer with command history and built-in proxy commands (`glist`, `send`, `kick`, `alert`, `ping`, `velocity info`, `velocity plugins`, `velocity reload`, `start`, `stop`, `restart`, `clear`).
+- **Backend Server Matrix & Live TCP SLP Probing** — Monitor backend Paper/Folia/Minecraft endpoints, run live Minecraft TCP SLP pings (respecting a safe cooldown to avoid throttling monitored servers), and add/remove backend nodes.
+- **Sampled Player Roster (SLP)** — Alphabetically sorted player directory populated live from the proxy's Minecraft Server List Ping (`players.sample`) response.
+- **Interactive Diagnostic Terminal** — Live-streaming log viewer with command history and built-in diagnostic commands (`glist`, `ping`, `velocity info`, `velocity plugins`, `clear`).
 
 ---
 
@@ -114,30 +114,24 @@ Refer to `.env.example` for optional environment variable scaffolding.
 ## Monitoring a Live Velocity Proxy
 
 1. Open **Proxy Target** in the dashboard sidebar.
-2. Select **External Velocity Proxy (Live TCP SLP)**.
-3. Enter the reachable proxy hostname/IP and port (default Velocity port `25577`, or `host.docker.internal` when running in Docker alongside a host Velocity process).
-4. Click **Save & Apply Target**.
+2. Enter the reachable proxy hostname/IP and port (default Velocity port `25577`, or `host.docker.internal` when running in Docker alongside a host Velocity process).
+3. Click **Save & Apply Target**.
 
-> **Protection for Monitored Servers:** Automated background external SLP polling enforces a minimum **5-second** proxy interval (and **10-second** cooldown for external backend nodes) with cached DNS resolution so monitored Velocity and Paper instances do not hit connection throttling.
+> **Protection for Monitored Servers:** Automated background SLP polling pauses when no dashboard clients are connected and enforces a minimum **5-second** proxy interval (and **10-second** cooldown for backend nodes) with cached DNS resolution so monitored Velocity and Paper instances do not hit connection throttling.
 
 ---
 
 ## Console Commands
 
-In the **Terminal** tab, you can execute Velocity-style operational commands directly:
+In the **Terminal** tab, you can execute built-in diagnostic commands directly:
 
 | Command | Description |
 | --- | --- |
 | `help` | List all supported console commands |
-| `glist` | Show online player counts and rosters grouped by backend node |
-| `send <player> <server>` | Transfer an online player to another backend node |
-| `kick <player> [reason]` | Disconnect a player session from the proxy |
-| `alert <message>` | Emit a network-wide broadcast event |
-| `ping [node]` | Probe one or all backend servers for RTT latency |
-| `velocity info` | Display proxy version, mode, uptime, heap usage, and average RTT |
+| `glist` | Show online player counts and SLP sample roster across proxy and backend nodes |
+| `ping [node]` | Run an immediate TCP SLP probe against the proxy target or backend node(s) |
+| `velocity info` | Display probed proxy version, status, uptime, protocol, and measured RTT |
 | `velocity plugins` | List installed Hangar plugins and enabled/disabled state |
-| `velocity reload` | Reload proxy configuration state |
-| `start` / `stop` / `restart` | Control proxy lifecycle state |
 | `clear` | Clear console log buffer |
 
 ---

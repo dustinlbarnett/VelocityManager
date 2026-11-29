@@ -9,7 +9,6 @@ interface BackendNodesPanelProps {
     host: string;
     port: number;
     maxPlayers: number;
-    isExternalProbe: boolean;
   }) => Promise<unknown>;
   onPingNode: (id: string) => Promise<unknown>;
   onRemoveNode: (id: string) => Promise<unknown>;
@@ -26,7 +25,6 @@ export function BackendNodesPanel({
   const [host, setHost] = useState('');
   const [port, setPort] = useState('25565');
   const [maxPlayers, setMaxPlayers] = useState('120');
-  const [isExternalProbe, setIsExternalProbe] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -41,7 +39,6 @@ export function BackendNodesPanel({
         host,
         port: Number(port),
         maxPlayers: Number(maxPlayers),
-        isExternalProbe,
       });
       setName('');
       setHost('');
@@ -69,7 +66,7 @@ export function BackendNodesPanel({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Backend Server Nodes</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Monitor downstream Paper, Folia, or external Minecraft servers behind Velocity routing.
+            Monitor Paper, Folia, or downstream Minecraft servers via live TCP Server List Ping (SLP).
           </p>
         </div>
 
@@ -90,7 +87,7 @@ export function BackendNodesPanel({
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Register Backend Server</h2>
-            <span className="text-xs text-slate-600 dark:text-slate-400">Supports live TCP Server List Ping (SLP)</span>
+            <span className="text-xs text-slate-600 dark:text-slate-400">Live TCP Server List Ping (SLP)</span>
           </div>
 
           {formError && (
@@ -107,7 +104,7 @@ export function BackendNodesPanel({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. dungeons-01"
+                placeholder="e.g. survival-01"
                 className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -118,7 +115,7 @@ export function BackendNodesPanel({
                 required
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                placeholder="e.g. play.example.net"
+                placeholder="127.0.0.1"
                 className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 font-mono"
               />
             </div>
@@ -135,7 +132,7 @@ export function BackendNodesPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Max Slots</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Fallback Max Slots</label>
               <input
                 type="number"
                 min={1}
@@ -147,33 +144,21 @@ export function BackendNodesPanel({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-            <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isExternalProbe}
-                onChange={(e) => setIsExternalProbe(e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0A0E17] text-emerald-600 focus:ring-emerald-500"
-              />
-              Probe live via Minecraft TCP Server List Ping (SLP)
-            </label>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddForm(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
-              >
-                {submitting ? 'Probing...' : 'Register & Probe'}
-              </button>
-            </div>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
+            >
+              {submitting ? 'Probing...' : 'Register & Probe'}
+            </button>
           </div>
         </form>
       )}
@@ -184,7 +169,7 @@ export function BackendNodesPanel({
             <Server className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
             <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">No backend nodes configured</p>
             <p className="text-xs text-slate-500 mt-1">
-              Add a Paper or Folia backend server to route players and inspect latency.
+              Add a Paper, Folia, or Minecraft server endpoint to probe its live status and RTT latency.
             </p>
           </div>
         ) : (
@@ -195,10 +180,9 @@ export function BackendNodesPanel({
                   <th className="py-3 px-5 font-medium">Node</th>
                   <th className="py-3 px-3 font-medium">Endpoint</th>
                   <th className="py-3 px-3 font-medium">Status</th>
-                  <th className="py-3 px-3 font-medium">Engine / Version</th>
+                  <th className="py-3 px-3 font-medium">Version</th>
                   <th className="py-3 px-3 font-medium text-right">Players</th>
                   <th className="py-3 px-3 font-medium text-right">Latency</th>
-                  <th className="py-3 px-3 font-medium text-right">TPS</th>
                   <th className="py-3 px-5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -208,14 +192,11 @@ export function BackendNodesPanel({
                     <td className="py-3.5 px-5">
                       <div className="font-medium text-slate-900 dark:text-slate-100">{node.name}</div>
                       <div className="text-xs text-slate-500 truncate max-w-[200px]">
-                        {node.lastError ? node.lastError : node.motd}
+                        {node.lastError ? node.lastError : node.motd || 'No MOTD'}
                       </div>
                     </td>
                     <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
                       {node.host}:{node.port}
-                      <div className="text-[11px] text-slate-500">
-                        {node.isExternalProbe ? 'Live TCP SLP' : 'Managed Cluster'}
-                      </div>
                     </td>
                     <td className="py-3.5 px-3">
                       <span
@@ -236,9 +217,6 @@ export function BackendNodesPanel({
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
                       {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
-                    </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {node.isExternalProbe ? '—' : node.tps.toFixed(1)}
                     </td>
                     <td className="py-3.5 px-5 text-right">
                       <div className="inline-flex items-center gap-2">

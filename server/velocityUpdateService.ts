@@ -110,14 +110,17 @@ export async function checkVelocityVersion(
         ? latestFormatted
         : formatVer(latestBranchVer, branchBuild);
 
+    const hasCurrentVersion = Boolean(currentRawVersion.trim());
     const sameVersion =
+      hasCurrentVersion &&
       Boolean(latestOverallVer) &&
       parsed.version.toLowerCase() === latestOverallVer!.toLowerCase();
     const sameBuild =
       sameVersion &&
       (overallBuild === null || parsed.build === null || parsed.build >= overallBuild);
 
-    const outdated = Boolean(latestOverallVer) && !(sameVersion && sameBuild);
+    const outdated =
+      hasCurrentVersion && Boolean(latestOverallVer) && !(sameVersion && sameBuild);
 
     return {
       currentVersion: currentRawVersion,

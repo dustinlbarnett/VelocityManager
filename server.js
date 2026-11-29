@@ -177,6 +177,9 @@ async function getHangarProjectVersions(slug, limit = 12) {
     };
   });
 }
+async function getInstalledPlugins() {
+  return readManifest();
+}
 async function installHangarPlugin(slug, requestedVersion) {
   const safeSlug = assertValidSlug(slug);
   const [details, versions] = await Promise.all([
@@ -360,18 +363,6 @@ async function checkAllPluginUpdates() {
   await writeManifest(updated);
   return updated;
 }
-async function seedDefaultPluginsIfEmpty() {
-  const existing = await readManifest();
-  if (existing.length > 0) return existing;
-  const starterSlugs = ["ViaVersion", "MiniMOTD", "floodgate"];
-  for (const slug of starterSlugs) {
-    try {
-      await installHangarPlugin(slug);
-    } catch {
-    }
-  }
-  return readManifest();
-}
 
 // server/velocityUpdateService.ts
 var PAPERMC_VELOCITY_URL = "https://fill.papermc.io/v3/projects/velocity";
@@ -442,9 +433,10 @@ async function checkVelocityVersion(currentRawVersion) {
     const formatVer = (ver, build) => ver ? build !== null ? `${ver} (b${build})` : ver : null;
     const latestFormatted = formatVer(latestOverallVer, overallBuild);
     const branchFormatted = latestBranchVer === latestOverallVer ? latestFormatted : formatVer(latestBranchVer, branchBuild);
-    const sameVersion = Boolean(latestOverallVer) && parsed.version.toLowerCase() === latestOverallVer.toLowerCase();
+    const hasCurrentVersion = Boolean(currentRawVersion.trim());
+    const sameVersion = hasCurrentVersion && Boolean(latestOverallVer) && parsed.version.toLowerCase() === latestOverallVer.toLowerCase();
     const sameBuild = sameVersion && (overallBuild === null || parsed.build === null || parsed.build >= overallBuild);
-    const outdated = Boolean(latestOverallVer) && !(sameVersion && sameBuild);
+    const outdated = hasCurrentVersion && Boolean(latestOverallVer) && !(sameVersion && sameBuild);
     return {
       currentVersion: currentRawVersion,
       latestVersion: latestFormatted,
@@ -767,39 +759,11 @@ async function pingMinecraftServer(host, port, timeoutMs = 3500) {
 }
 
 // server/velocityEngine.ts
-var PLAYER_NAMES = [
-  "KaelenCraft",
-  "Mirella_V",
-  "VoxelArchitect",
-  "RedstoneNiko",
-  "SableFox",
-  "Astrid_MC",
-  "CobaltMiner",
-  "EnderVesper",
-  "NetherRowan",
-  "LumenBuild",
-  "TerraForge",
-  "ZephyrByte",
-  "CinderPeak",
-  "QuartzDrifter",
-  "SolsticePvP",
-  "BorealScout",
-  "ObsidianWren",
-  "GaleRunner",
-  "PrismarineDev",
-  "EchoCrafter",
-  "FlintAndSteel",
-  "BasaltKnight",
-  "CopperSpark",
-  "AmethystKai"
-];
-var CLIENT_BRANDS = ["Fabric 1.21.4", "Vanilla 1.21.4", "OptiFine 1.21.3", "NeoForge 1.21.4", "Lunar 1.21.4"];
-var REGIONS = ["us-east", "us-west", "eu-central", "eu-west", "ap-southeast"];
 function round1(val) {
   return Math.round(val * 10) / 10;
 }
-function makeUuid(seed) {
-  const hash = crypto2.createHash("md5").update(seed).digest("hex");
+function makeFallbackId(name) {
+  const hash = crypto2.createHash("md5").update(name).digest("hex");
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
 }
 function diffObjectFields(prev, next) {
@@ -838,230 +802,72 @@ function diffPlugins(prev, next) {
   return delta;
 }
 var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
-  constructor(initialPlugins = [], onAsyncStatusChange) {
+  constructor(initialPlugins = []) {
     this.config = {
-      name: "velocity-edge-01",
-      mode: "managed",
-      host: "0.0.0.0",
-      port: 25577,
-      motd: "Velocity Network Edge \xB7 PaperMC 1.21.4 Cluster",
-      version: "Velocity 3.4.0-SNAPSHOT (b462)",
-      maxPlayers: 500,
-      probeIntervalMs: 1500
+      name: process.env.VELOCITY_PROXY_NAME?.trim() || "velocity-proxy",
+      host: process.env.VELOCITY_PROXY_HOST?.trim() || "127.0.0.1",
+      port: Number(process.env.VELOCITY_PROXY_PORT) || 25577,
+      motd: "",
+      version: "",
+      maxPlayers: 0,
+      probeIntervalMs: 5e3
     };
-    this.status = "online";
-    this.startedAt = Date.now() - 1e3 * 60 * 60 * 14 - 1e3 * 60 * 23;
+    this.status = "pending";
+    this.onlineSince = null;
+    this.lastProbeAt = null;
     this.lastProbeError = null;
     this.plugins = [];
     this.events = [];
     this.logs = [];
     this.latencyHistory = [];
     this.velocityUpdate = {
-      currentVersion: "Velocity 3.4.0-SNAPSHOT (b462)",
+      currentVersion: "",
       latestVersion: null,
       latestBranchVersion: null,
       outdated: false,
       checkedAt: null,
       error: null
     };
-    this.backends = [
-      {
-        id: "lobby-01",
-        name: "lobby-01",
-        host: "10.0.12.10",
-        port: 25566,
-        status: "online",
-        onlinePlayers: 14,
-        maxPlayers: 120,
-        latencyMs: 3.4,
-        tps: 20,
-        version: "Paper 1.21.4-184",
-        motd: "Hub Lobby Node 01",
-        isExternalProbe: false,
-        lastCheckedAt: Date.now()
-      },
-      {
-        id: "survival-smp",
-        name: "survival-smp",
-        host: "10.0.12.21",
-        port: 25567,
-        status: "online",
-        onlinePlayers: 26,
-        maxPlayers: 180,
-        latencyMs: 6.8,
-        tps: 19.9,
-        version: "Paper 1.21.4-184",
-        motd: "Survival SMP Realm",
-        isExternalProbe: false,
-        lastCheckedAt: Date.now()
-      },
-      {
-        id: "skyblock-eu",
-        name: "skyblock-eu",
-        host: "10.0.14.15",
-        port: 25568,
-        status: "online",
-        onlinePlayers: 18,
-        maxPlayers: 150,
-        latencyMs: 18.2,
-        tps: 19.8,
-        version: "Folia 1.21.4-12",
-        motd: "EU Skyblock Islands",
-        isExternalProbe: false,
-        lastCheckedAt: Date.now()
-      },
-      {
-        id: "creative-hub",
-        name: "creative-hub",
-        host: "10.0.12.33",
-        port: 25569,
-        status: "online",
-        onlinePlayers: 7,
-        maxPlayers: 80,
-        latencyMs: 5.1,
-        tps: 20,
-        version: "Paper 1.21.4-184",
-        motd: "Creative Plot World",
-        isExternalProbe: false,
-        lastCheckedAt: Date.now()
-      }
-    ];
+    this.backends = [];
     this.backendById = /* @__PURE__ */ new Map();
     this.backendByName = /* @__PURE__ */ new Map();
     this.players = [];
     this.playersByServer = /* @__PURE__ */ new Map();
     this.playerByUuid = /* @__PURE__ */ new Map();
-    this.playerByLowerUsername = /* @__PURE__ */ new Map();
-    this.latencyScratch = [];
-    this.cachedLatencyStats = { avg: 20, p50: 20, p95: 32, p99: 38 };
-    this.latencyStatsDirty = false;
-    this.latencyJitterCursor = 0;
-    this.externalRttScratch = [];
-    this.lastExternalRtt = null;
-    this.cachedExternalPercentiles = { p50: 0, p95: 0, p99: 0 };
-    this.externalPercentilesDirty = true;
+    this.rttScratch = [];
+    this.lastRtt = null;
+    this.cachedPercentiles = { p50: 0, p95: 0, p99: 0 };
+    this.percentilesDirty = true;
     this.metrics = {
-      onlinePlayers: 65,
-      maxPlayers: 500,
-      avgLatencyMs: 22.4,
-      p50LatencyMs: 19.8,
-      p95LatencyMs: 41.2,
-      p99LatencyMs: 58.6,
-      proxyOverheadMs: 1.4,
-      activeConnections: 65,
-      packetsInPerSec: 4120,
-      packetsOutPerSec: 7850,
-      bandwidthMbps: 18.6,
-      cpuPercent: 14.2,
-      memoryUsedMb: 1180,
-      memoryMaxMb: 4096
+      onlinePlayers: 0,
+      maxPlayers: 0,
+      avgLatencyMs: 0,
+      p50LatencyMs: 0,
+      p95LatencyMs: 0,
+      p99LatencyMs: 0,
+      protocol: 0
     };
-    this.tickCount = 0;
-    this.lastPlayersSyncAt = Date.now();
-    this.lastPlayerChurnAt = Date.now();
-    this.statusTransitionTimer = null;
+    this.lastPlayersSyncAt = 0;
     this.plugins = initialPlugins;
-    this.onAsyncStatusChange = onAsyncStatusChange;
-    this.rebuildBackendIndexes();
-    this.seedInitialPlayers();
-    this.seedInitialHistory();
-    this.seedInitialLogs();
-    this.addEvent("proxy", "success", `Velocity proxy ${this.config.name} initialized on port ${this.config.port}`);
+  }
+  static {
+    this.MIN_PROXY_PROBE_INTERVAL_MS = 5e3;
+  }
+  static {
+    this.MAX_PROXY_PROBE_INTERVAL_MS = 3e4;
+  }
+  static {
+    this.BACKEND_PROBE_INTERVAL_MS = 1e4;
   }
   static {
     this.PLAYER_ROSTER_SYNC_INTERVAL_MS = 1e4;
   }
-  static {
-    this.PLAYER_CHURN_INTERVAL_MS = 35e3;
-  }
-  static {
-    this.MAX_LATENCY_JITTER_BATCH = 24;
-  }
-  static {
-    this.MIN_EXTERNAL_PROXY_PROBE_INTERVAL_MS = 5e3;
-  }
-  static {
-    this.EXTERNAL_BACKEND_PROBE_INTERVAL_MS = 1e4;
-  }
-  clearStatusTransitionTimer() {
-    if (this.statusTransitionTimer) {
-      clearTimeout(this.statusTransitionTimer);
-      this.statusTransitionTimer = null;
-    }
-  }
-  scheduleStatusOnlineTransition(delayMs) {
-    this.clearStatusTransitionTimer();
-    this.statusTransitionTimer = setTimeout(() => {
-      this.statusTransitionTimer = null;
-      if (this.status === "reloading") {
-        this.status = "online";
-        this.onAsyncStatusChange?.({
-          status: this.status,
-          startedAt: this.startedAt,
-          uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1e3)
-        });
-      }
-    }, delayMs);
-  }
   dispose() {
-    this.clearStatusTransitionTimer();
-  }
-  seedInitialLogs() {
-    const bootTime = Date.now() - 8e3;
-    const enabledCount = this.plugins.filter((p) => p.enabled).length;
-    const entries = [
-      {
-        timestamp: bootTime,
-        level: "INFO",
-        source: "Velocity",
-        message: `Booting up ${this.config.version} on Java 21...`
-      },
-      {
-        timestamp: bootTime + 900,
-        level: "INFO",
-        source: "Velocity/Config",
-        message: `Loaded forwarding mode MODERN and ${this.backends.length} backend servers from velocity.toml`
-      },
-      {
-        timestamp: bootTime + 1800,
-        level: "INFO",
-        source: "PluginManager",
-        message: `Loaded ${enabledCount} enabled Velocity plugin(s) from data/plugins/`
-      },
-      {
-        timestamp: bootTime + 2600,
-        level: "INFO",
-        source: "Netty",
-        message: `Listening on /${this.config.host}:${this.config.port} (epoll transport active)`
-      }
-    ];
-    this.logs = entries.map((e) => ({ id: crypto2.randomUUID(), ...e }));
   }
   sortPlayersAlphabetically() {
     this.players.sort(
       (a, b) => a.username.localeCompare(b.username, void 0, { sensitivity: "base" })
     );
-  }
-  insertPlayerSorted(player) {
-    let lo = 0;
-    let hi = this.players.length;
-    while (lo < hi) {
-      const mid = lo + hi >>> 1;
-      if (this.players[mid].username.localeCompare(player.username, void 0, { sensitivity: "base" }) < 0) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    this.players.splice(lo, 0, player);
-  }
-  rebuildBackendIndexes() {
-    this.backendById.clear();
-    this.backendByName.clear();
-    for (const backend of this.backends) {
-      this.backendById.set(backend.id, backend);
-      this.backendByName.set(backend.name, backend);
-    }
   }
   replaceBackendAt(idx, updated) {
     const prev = this.backends[idx];
@@ -1072,194 +878,25 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
     this.backendById.set(updated.id, updated);
     this.backendByName.set(updated.name, updated);
   }
-  addPlayerToIndex(player) {
-    this.playerByUuid.set(player.uuid, player);
-    this.playerByLowerUsername.set(player.username.toLowerCase(), player);
-    let bucket = this.playersByServer.get(player.server);
-    if (!bucket) {
-      bucket = /* @__PURE__ */ new Map();
-      this.playersByServer.set(player.server, bucket);
-    }
-    bucket.set(player.uuid, player);
-  }
-  removePlayerFromIndex(player) {
-    this.playerByUuid.delete(player.uuid);
-    this.playerByLowerUsername.delete(player.username.toLowerCase());
-    const bucket = this.playersByServer.get(player.server);
-    if (bucket) {
-      bucket.delete(player.uuid);
-      if (bucket.size === 0) {
-        this.playersByServer.delete(player.server);
-      }
-    }
-  }
-  movePlayerInIndex(player, fromServer, toServer) {
-    if (fromServer !== toServer) {
-      const oldBucket = this.playersByServer.get(fromServer);
-      if (oldBucket) {
-        oldBucket.delete(player.uuid);
-        if (oldBucket.size === 0) {
-          this.playersByServer.delete(fromServer);
-        }
-      }
-    }
-    player.server = toServer;
-    let newBucket = this.playersByServer.get(toServer);
-    if (!newBucket) {
-      newBucket = /* @__PURE__ */ new Map();
-      this.playersByServer.set(toServer, newBucket);
-    }
-    newBucket.set(player.uuid, player);
-  }
   rebuildPlayerIndexes() {
     this.playersByServer.clear();
     this.playerByUuid.clear();
-    this.playerByLowerUsername.clear();
     for (const player of this.players) {
-      this.addPlayerToIndex(player);
-    }
-    this.latencyStatsDirty = true;
-  }
-  setMetricField(key, value, metricsPatch) {
-    if (this.metrics[key] !== value) {
-      this.metrics[key] = value;
-      if (metricsPatch) {
-        metricsPatch[key] = value;
+      this.playerByUuid.set(player.uuid, player);
+      let bucket = this.playersByServer.get(player.server);
+      if (!bucket) {
+        bucket = /* @__PURE__ */ new Map();
+        this.playersByServer.set(player.server, bucket);
       }
+      bucket.set(player.uuid, player);
     }
-  }
-  adjustTotalOnlinePlayers(delta, metricsPatch) {
-    if (delta === 0) return;
-    const nextTotal = Math.max(0, this.metrics.onlinePlayers + delta);
-    this.setMetricField("onlinePlayers", nextTotal, metricsPatch);
-    this.setMetricField("activeConnections", nextTotal, metricsPatch);
-    this.setMetricField(
-      "memoryUsedMb",
-      Math.round(890 + nextTotal * 11 + this.plugins.length * 42),
-      metricsPatch
-    );
-  }
-  adjustBackendPlayerCount(serverName, delta, backendPatchMap, metricsPatch) {
-    if (delta === 0 || this.config.mode !== "managed") return;
-    const backend = this.backendByName.get(serverName);
-    if (!backend || backend.isExternalProbe) return;
-    const nextCount = Math.max(0, backend.onlinePlayers + delta);
-    const appliedDelta = nextCount - backend.onlinePlayers;
-    if (appliedDelta === 0) return;
-    backend.onlinePlayers = nextCount;
-    if (backendPatchMap) {
-      const existing = backendPatchMap.get(backend.id) ?? { id: backend.id };
-      existing.onlinePlayers = nextCount;
-      backendPatchMap.set(backend.id, existing);
-    }
-    if (backend.status !== "offline") {
-      this.adjustTotalOnlinePlayers(appliedDelta, metricsPatch);
-    }
-  }
-  flushLatencyStatsIfDirty(metricsPatch) {
-    if (!this.latencyStatsDirty) {
-      return false;
-    }
-    this.latencyStatsDirty = false;
-    const len = this.players.length;
-    if (len === 0) {
-      this.latencyScratch.length = 0;
-      this.cachedLatencyStats = { avg: 20, p50: 20, p95: 32, p99: 38 };
-    } else {
-      this.latencyScratch.length = len;
-      let sum = 0;
-      for (let i = 0; i < len; i++) {
-        const lat = this.players[i].latencyMs;
-        this.latencyScratch[i] = lat;
-        sum += lat;
-      }
-      this.latencyScratch.sort((a, b) => a - b);
-      const avg = sum / len;
-      const p50 = this.latencyScratch[Math.floor(len * 0.5)] ?? avg;
-      const p95 = this.latencyScratch[Math.floor(len * 0.95)] ?? avg * 1.6;
-      const p99 = this.latencyScratch[Math.floor(len * 0.99)] ?? avg * 1.9;
-      this.cachedLatencyStats = { avg, p50, p95, p99 };
-    }
-    if (this.config.mode === "managed" && this.status !== "offline") {
-      this.setMetricField("avgLatencyMs", round1(this.cachedLatencyStats.avg), metricsPatch);
-      this.setMetricField("p50LatencyMs", round1(this.cachedLatencyStats.p50), metricsPatch);
-      this.setMetricField("p95LatencyMs", round1(this.cachedLatencyStats.p95), metricsPatch);
-      this.setMetricField("p99LatencyMs", round1(this.cachedLatencyStats.p99), metricsPatch);
-    }
-    return true;
   }
   pushLatencyHistoryPoint(point) {
     const evicted = this.latencyHistory.length >= 60 ? this.latencyHistory.shift() : void 0;
     this.latencyHistory.push(point);
-    if (this.config.mode === "external") {
-      if (!evicted || evicted.avgMs !== point.avgMs) {
-        this.externalPercentilesDirty = true;
-      }
+    if (!evicted || evicted.avgMs !== point.avgMs) {
+      this.percentilesDirty = true;
     }
-  }
-  seedInitialPlayers(backendPatchMap, metricsPatch) {
-    const now = Date.now();
-    this.players = PLAYER_NAMES.slice(0, 18).map((name, idx) => {
-      const targetBackend = this.backends[idx % this.backends.length];
-      return {
-        uuid: makeUuid(name),
-        username: name,
-        server: targetBackend.name,
-        latencyMs: Math.round(14 + idx * 17 % 42),
-        clientBrand: CLIENT_BRANDS[idx % CLIENT_BRANDS.length],
-        protocolVersion: "1.21.4 (769)",
-        connectedAt: now - (idx + 1) * 1e3 * 60 * 4,
-        region: REGIONS[idx % REGIONS.length]
-      };
-    });
-    this.sortPlayersAlphabetically();
-    this.rebuildPlayerIndexes();
-    this.recomputeManagedCounts(backendPatchMap, metricsPatch);
-    this.flushLatencyStatsIfDirty(metricsPatch);
-  }
-  seedInitialHistory() {
-    const now = Date.now();
-    for (let i = 39; i >= 0; i--) {
-      const wave = Math.sin(i * 0.35) * 3.2 + Math.cos(i * 0.17) * 1.8;
-      const avg = round1(Math.max(8, 21.5 + wave));
-      const p95 = round1(avg * 1.78 + 3.5);
-      const p99 = round1(avg * 2.45 + 6);
-      this.latencyHistory.push({
-        timestamp: now - i * this.config.probeIntervalMs,
-        avgMs: avg,
-        p95Ms: p95,
-        p99Ms: p99,
-        proxyOverheadMs: round1(1.1 + Math.abs(Math.sin(i * 0.5)) * 0.7),
-        onlinePlayers: this.metrics.onlinePlayers + Math.round(Math.sin(i * 0.25) * 3)
-      });
-    }
-  }
-  recomputeManagedCounts(backendPatchMap, metricsPatch) {
-    if (this.config.mode !== "managed") return;
-    let total = 0;
-    for (const b of this.backends) {
-      if (!b.isExternalProbe) {
-        const nextCount = this.playersByServer.get(b.name)?.size ?? 0;
-        if (b.onlinePlayers !== nextCount) {
-          b.onlinePlayers = nextCount;
-          if (backendPatchMap) {
-            const existing = backendPatchMap.get(b.id) ?? { id: b.id };
-            existing.onlinePlayers = nextCount;
-            backendPatchMap.set(b.id, existing);
-          }
-        }
-      }
-      if (b.status !== "offline") {
-        total += b.onlinePlayers;
-      }
-    }
-    this.setMetricField("onlinePlayers", total, metricsPatch);
-    this.setMetricField("activeConnections", total, metricsPatch);
-    this.setMetricField(
-      "memoryUsedMb",
-      Math.round(890 + total * 11 + this.plugins.length * 42),
-      metricsPatch
-    );
   }
   addLog(level, source, message) {
     const entry = {
@@ -1274,7 +911,7 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
   }
   clearLogs() {
     this.logs = [];
-    return this.addLog("INFO", "Console", "Console log buffer cleared by administrator");
+    return this.addLog("INFO", "Console", "Console log buffer cleared");
   }
   addEvent(category, severity, message) {
     const event = {
@@ -1287,8 +924,8 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
     this.events = [event, ...this.events].slice(0, 40);
     const logLevel = severity === "error" ? "ERROR" : severity === "warning" ? "WARN" : "INFO";
     const sourceMap = {
-      proxy: "Velocity",
-      player: "Connection",
+      proxy: "VelocityProbe",
+      player: "RosterSync",
       node: "HealthProbe",
       plugin: "PluginManager"
     };
@@ -1298,11 +935,6 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
   setPlugins(plugins) {
     const delta = diffPlugins(this.plugins, plugins);
     this.plugins = plugins;
-    if (this.config.mode === "managed") {
-      this.metrics.memoryUsedMb = Math.round(
-        890 + this.metrics.onlinePlayers * 11 + this.plugins.length * 42
-      );
-    }
     return delta;
   }
   setVelocityUpdate(status) {
@@ -1314,51 +946,20 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
   getCurrentVersion() {
     return this.config.version;
   }
-  getMode() {
-    return this.config.mode;
+  getProbeIntervalMs() {
+    return this.config.probeIntervalMs;
   }
-  applyVelocityUpgrade(latestVersion) {
-    const clean = latestVersion.replace(/^Velocity\s+/i, "").trim();
-    this.config.version = `Velocity ${clean}`;
-    this.velocityUpdate = {
-      ...this.velocityUpdate,
-      currentVersion: this.config.version,
-      latestVersion: clean,
-      outdated: false,
-      checkedAt: Date.now(),
-      error: null
-    };
-    this.status = "reloading";
-    this.startedAt = Date.now();
-    this.scheduleStatusOnlineTransition(1500);
-    const event = this.addEvent(
-      "proxy",
-      "success",
-      `Upgraded Velocity proxy core to ${this.config.version} and restarted`
-    );
-    const messages = [
-      { type: "velocityUpdate:updated", payload: { ...this.velocityUpdate } },
-      { type: "config:updated", payload: { ...this.config } },
-      {
-        type: "proxy:status",
-        payload: {
-          status: this.status,
-          startedAt: this.startedAt,
-          uptimeSeconds: 0
-        }
-      },
-      { type: "event:new", payload: event }
-    ];
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { event, messages };
+  getUptimeSeconds(now = Date.now()) {
+    if (this.status !== "online" || this.onlineSince === null) return 0;
+    return Math.max(0, Math.floor((now - this.onlineSince) / 1e3));
   }
   getState() {
     return {
       config: { ...this.config },
       status: this.status,
-      startedAt: this.startedAt,
-      uptimeSeconds: this.status === "offline" ? 0 : Math.floor((Date.now() - this.startedAt) / 1e3),
+      onlineSince: this.onlineSince,
+      uptimeSeconds: this.getUptimeSeconds(),
+      lastProbeAt: this.lastProbeAt,
       lastProbeError: this.lastProbeError,
       metrics: { ...this.metrics },
       latencyHistory: [...this.latencyHistory],
@@ -1372,6 +973,404 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
         currentVersion: this.config.version
       }
     };
+  }
+  setMonitoringPaused(paused) {
+    const nextStatus = paused ? "paused" : "pending";
+    const removedUuids = paused && this.players.length > 0 ? this.players.map((p) => p.uuid) : [];
+    this.status = nextStatus;
+    if (paused) {
+      this.onlineSince = null;
+      this.players = [];
+      this.rebuildPlayerIndexes();
+    }
+    const evt = this.addEvent(
+      "proxy",
+      paused ? "warning" : "info",
+      paused ? `Paused TCP SLP monitoring for ${this.config.host}:${this.config.port}` : `Resumed TCP SLP monitoring for ${this.config.host}:${this.config.port}`
+    );
+    const messages = [
+      {
+        type: "proxy:status",
+        payload: {
+          status: this.status,
+          onlineSince: this.onlineSince,
+          uptimeSeconds: this.getUptimeSeconds()
+        }
+      }
+    ];
+    if (removedUuids.length > 0) {
+      messages.push({ type: "players:delta", payload: { removed: removedUuids } });
+    }
+    messages.push({ type: "event:new", payload: evt });
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
+    return { paused, messages };
+  }
+  async updateConfig(patch) {
+    const nextPort = patch.port !== void 0 ? Number(patch.port) : this.config.port;
+    const nextHost = patch.host !== void 0 ? String(patch.host).trim() : this.config.host;
+    const requestedInterval = patch.probeIntervalMs !== void 0 ? Number(patch.probeIntervalMs) : this.config.probeIntervalMs;
+    const nextInterval = Math.min(
+      Math.max(
+        Number.isFinite(requestedInterval) ? requestedInterval : _VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS,
+        _VelocityTelemetryEngine.MIN_PROXY_PROBE_INTERVAL_MS
+      ),
+      _VelocityTelemetryEngine.MAX_PROXY_PROBE_INTERVAL_MS
+    );
+    await validateTargetHost(nextHost, nextPort);
+    const targetChanged = nextHost !== this.config.host || nextPort !== this.config.port;
+    const removedUuids = targetChanged && this.players.length > 0 ? this.players.map((p) => p.uuid) : [];
+    this.config = {
+      ...this.config,
+      name: patch.name ? String(patch.name).trim().slice(0, 64) : this.config.name,
+      host: nextHost,
+      port: nextPort,
+      probeIntervalMs: nextInterval,
+      ...targetChanged ? {
+        version: "",
+        motd: "",
+        maxPlayers: 0
+      } : {}
+    };
+    const messages = [{ type: "config:updated", payload: { ...this.config } }];
+    if (targetChanged) {
+      this.status = "pending";
+      this.onlineSince = null;
+      this.lastProbeAt = null;
+      this.lastProbeError = null;
+      this.latencyHistory = [];
+      this.players = [];
+      this.rebuildPlayerIndexes();
+      this.lastRtt = null;
+      this.percentilesDirty = true;
+      this.cachedPercentiles = { p50: 0, p95: 0, p99: 0 };
+      this.metrics = {
+        onlinePlayers: 0,
+        maxPlayers: 0,
+        avgLatencyMs: 0,
+        p50LatencyMs: 0,
+        p95LatencyMs: 0,
+        p99LatencyMs: 0,
+        protocol: 0
+      };
+      messages.push({
+        type: "state:init",
+        payload: this.getState()
+      });
+      if (removedUuids.length > 0) {
+        messages.push({ type: "players:delta", payload: { removed: removedUuids } });
+      }
+    }
+    const evt = this.addEvent(
+      "proxy",
+      "info",
+      `Configured live TCP SLP target ${this.config.host}:${this.config.port} (${nextInterval}ms interval)`
+    );
+    messages.push({ type: "event:new", payload: evt });
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
+    return { config: { ...this.config }, targetChanged, messages };
+  }
+  async addBackendServer(input) {
+    const cleanName = input.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-").slice(0, 32);
+    if (!cleanName) throw new Error("Backend server name is required");
+    if (this.backendByName.has(cleanName)) {
+      throw new Error(`Backend node "${cleanName}" already exists`);
+    }
+    const port = Number(input.port);
+    await validateTargetHost(input.host, port);
+    const probe = await pingMinecraftServer(input.host.trim(), port);
+    const node = {
+      id: cleanName,
+      name: cleanName,
+      host: input.host.trim(),
+      port,
+      status: probe.online ? probe.latencyMs > 120 ? "degraded" : "online" : "offline",
+      onlinePlayers: probe.onlinePlayers,
+      maxPlayers: probe.maxPlayers || Math.min(Math.max(Number(input.maxPlayers || 0), 0), 1e4),
+      latencyMs: probe.latencyMs,
+      protocol: probe.protocol,
+      version: probe.online ? probe.version : "Unreachable",
+      motd: probe.motd || "",
+      lastCheckedAt: Date.now(),
+      lastError: probe.error
+    };
+    this.backends.push(node);
+    this.backendById.set(node.id, node);
+    this.backendByName.set(node.name, node);
+    const evt = this.addEvent(
+      "node",
+      probe.online ? "success" : "warning",
+      probe.online ? `Registered backend node ${node.name} (${node.host}:${node.port}) \xB7 ${node.latencyMs}ms` : `Registered backend node ${node.name} (${node.host}:${node.port}) \xB7 currently offline`
+    );
+    const messages = [
+      { type: "backends:delta", payload: { added: [{ ...node }] } },
+      { type: "event:new", payload: evt }
+    ];
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
+    return { node: { ...node }, messages };
+  }
+  removeBackendServer(id) {
+    const target = this.backendById.get(id);
+    if (!target) throw new Error("Backend node not found");
+    this.backends = this.backends.filter((b) => b.id !== id);
+    this.backendById.delete(target.id);
+    this.backendByName.delete(target.name);
+    const evt = this.addEvent("node", "warning", `Removed backend node ${target.name} from monitoring`);
+    const messages = [
+      { type: "backends:delta", payload: { removed: [id] } },
+      { type: "event:new", payload: evt }
+    ];
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
+    return { messages };
+  }
+  async pingBackendServer(id) {
+    const idx = this.backends.findIndex((b) => b.id === id);
+    if (idx === -1) throw new Error("Backend node not found");
+    const node = this.backends[idx];
+    const res = await pingMinecraftServer(node.host, node.port);
+    const updated = {
+      ...node,
+      status: res.online ? res.latencyMs > 120 ? "degraded" : "online" : "offline",
+      latencyMs: res.latencyMs,
+      onlinePlayers: res.onlinePlayers,
+      maxPlayers: res.maxPlayers || node.maxPlayers,
+      protocol: res.protocol || node.protocol,
+      version: res.online ? res.version : node.version,
+      motd: res.motd || node.motd,
+      lastCheckedAt: Date.now(),
+      lastError: res.error
+    };
+    this.replaceBackendAt(idx, updated);
+    const evt = this.addEvent(
+      "node",
+      res.online ? "info" : "error",
+      res.online ? `Probed ${node.name} (${node.host}:${node.port}): ${res.latencyMs}ms \xB7 ${res.onlinePlayers} online` : `Probe failed for ${node.name}: ${res.error || "Unreachable"}`
+    );
+    const patch = diffObjectFields(node, updated);
+    const messages = [];
+    if (patch) {
+      messages.push({ type: "backends:delta", payload: { updated: [{ id: updated.id, ...patch }] } });
+    }
+    messages.push({ type: "event:new", payload: evt });
+    const latestLog = this.getLatestLog();
+    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
+    return { node: { ...updated }, messages };
+  }
+  async probeDueBackends(now, backendPatchMap) {
+    const dueNodes = this.backends.filter(
+      (b) => now - b.lastCheckedAt >= _VelocityTelemetryEngine.BACKEND_PROBE_INTERVAL_MS
+    );
+    if (dueNodes.length === 0) return;
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < dueNodes.length; i += BATCH_SIZE) {
+      const batch = dueNodes.slice(i, i + BATCH_SIZE);
+      await Promise.allSettled(
+        batch.map(async (target) => {
+          const res = await pingMinecraftServer(target.host, target.port, 2500);
+          const idx = this.backends.findIndex((b) => b.id === target.id);
+          if (idx === -1) return;
+          const current = this.backends[idx];
+          const updated = {
+            ...current,
+            status: res.online ? res.latencyMs > 120 ? "degraded" : "online" : "offline",
+            latencyMs: res.latencyMs,
+            onlinePlayers: res.onlinePlayers,
+            maxPlayers: res.maxPlayers || current.maxPlayers,
+            protocol: res.protocol || current.protocol,
+            version: res.online ? res.version : current.version,
+            motd: res.motd || current.motd,
+            lastCheckedAt: Date.now(),
+            lastError: res.error
+          };
+          this.replaceBackendAt(idx, updated);
+          const patch = diffObjectFields(current, updated);
+          if (patch) {
+            const existing = backendPatchMap.get(updated.id) ?? { id: updated.id };
+            backendPatchMap.set(updated.id, { ...existing, ...patch });
+          }
+        })
+      );
+    }
+  }
+  async tick(options) {
+    const now = Date.now();
+    if (this.status === "paused" && !options?.force) {
+      return {
+        tickDelta: {
+          uptimeSeconds: 0
+        }
+      };
+    }
+    const prevStatus = this.status;
+    const prevOnlineSince = this.onlineSince;
+    const prevLastProbeAt = this.lastProbeAt;
+    const prevLastProbeError = this.lastProbeError;
+    const prevMetrics = { ...this.metrics };
+    const prevConfig = { ...this.config };
+    const backendPatchMap = /* @__PURE__ */ new Map();
+    let playersDelta;
+    let latencyPoint;
+    const probe = await pingMinecraftServer(this.config.host, this.config.port);
+    const probeEnd = Date.now();
+    this.lastProbeAt = probeEnd;
+    if (probe.online) {
+      this.status = "online";
+      this.onlineSince = this.onlineSince ?? probeEnd;
+      this.lastProbeError = null;
+      this.config.version = probe.version || "";
+      this.config.motd = probe.motd || "";
+      this.config.maxPlayers = probe.maxPlayers || 0;
+      const rtt = probe.latencyMs;
+      if (this.percentilesDirty || this.lastRtt !== rtt) {
+        this.lastRtt = rtt;
+        this.percentilesDirty = false;
+        const histCount = Math.min(19, this.latencyHistory.length);
+        const histStart = this.latencyHistory.length - histCount;
+        this.rttScratch.length = histCount + 1;
+        for (let i = 0; i < histCount; i++) {
+          this.rttScratch[i] = this.latencyHistory[histStart + i].avgMs;
+        }
+        this.rttScratch[histCount] = rtt;
+        this.rttScratch.sort((a, b) => a - b);
+        const len = this.rttScratch.length;
+        this.cachedPercentiles = {
+          p50: this.rttScratch[Math.floor(len * 0.5)] ?? rtt,
+          p95: this.rttScratch[Math.floor(len * 0.95)] ?? rtt,
+          p99: this.rttScratch[Math.floor(len * 0.99)] ?? rtt
+        };
+      }
+      const { p50, p95, p99 } = this.cachedPercentiles;
+      this.metrics = {
+        onlinePlayers: probe.onlinePlayers,
+        maxPlayers: probe.maxPlayers,
+        avgLatencyMs: round1(rtt),
+        p50LatencyMs: round1(p50),
+        p95LatencyMs: round1(p95),
+        p99LatencyMs: round1(p99),
+        protocol: probe.protocol
+      };
+      latencyPoint = {
+        timestamp: probeEnd,
+        avgMs: this.metrics.avgLatencyMs,
+        p95Ms: this.metrics.p95LatencyMs,
+        p99Ms: this.metrics.p99LatencyMs,
+        onlinePlayers: this.metrics.onlinePlayers
+      };
+      this.pushLatencyHistoryPoint(latencyPoint);
+      const shouldSyncPlayers = this.players.length !== probe.samplePlayers.length || probeEnd - this.lastPlayersSyncAt >= _VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS;
+      if (shouldSyncPlayers) {
+        this.lastPlayersSyncAt = probeEnd;
+        const roundedRtt = Math.round(rtt);
+        const protoStr = probe.protocol ? String(probe.protocol) : "\u2014";
+        const seenUuids = /* @__PURE__ */ new Set();
+        const added = [];
+        const updated = [];
+        const nextPlayers = [];
+        let rosterMutated = false;
+        for (let i = 0; i < probe.samplePlayers.length; i++) {
+          const sp = probe.samplePlayers[i];
+          const uuid = sp.id || makeFallbackId(sp.name);
+          seenUuids.add(uuid);
+          const existing = this.playerByUuid.get(uuid);
+          if (!existing) {
+            const created = {
+              uuid,
+              username: sp.name,
+              server: this.config.name,
+              latencyMs: roundedRtt,
+              protocolVersion: protoStr,
+              firstSeenAt: probeEnd
+            };
+            added.push({ ...created });
+            nextPlayers.push(created);
+            rosterMutated = true;
+          } else {
+            const patch = { uuid };
+            let hasFieldPatch = false;
+            if (existing.username !== sp.name) {
+              existing.username = sp.name;
+              patch.username = sp.name;
+              hasFieldPatch = true;
+            }
+            if (existing.server !== this.config.name) {
+              existing.server = this.config.name;
+              patch.server = this.config.name;
+              hasFieldPatch = true;
+            }
+            if (existing.latencyMs !== roundedRtt) {
+              existing.latencyMs = roundedRtt;
+              patch.latencyMs = roundedRtt;
+              hasFieldPatch = true;
+            }
+            if (existing.protocolVersion !== protoStr) {
+              existing.protocolVersion = protoStr;
+              patch.protocolVersion = protoStr;
+              hasFieldPatch = true;
+            }
+            if (hasFieldPatch) {
+              updated.push(patch);
+              rosterMutated = true;
+            }
+            nextPlayers.push(existing);
+          }
+        }
+        const removed = [];
+        for (const existing of this.players) {
+          if (!seenUuids.has(existing.uuid)) {
+            removed.push(existing.uuid);
+            rosterMutated = true;
+          }
+        }
+        if (rosterMutated) {
+          this.players = nextPlayers;
+          this.sortPlayersAlphabetically();
+          this.rebuildPlayerIndexes();
+          if (added.length > 0 || updated.length > 0 || removed.length > 0) {
+            playersDelta = {};
+            if (added.length > 0) playersDelta.added = added;
+            if (updated.length > 0) playersDelta.updated = updated;
+            if (removed.length > 0) playersDelta.removed = removed;
+          }
+        }
+      }
+    } else {
+      this.status = "unreachable";
+      this.onlineSince = null;
+      this.lastProbeError = probe.error || "Target server unreachable";
+      this.metrics = {
+        onlinePlayers: 0,
+        maxPlayers: this.config.maxPlayers,
+        avgLatencyMs: 0,
+        p50LatencyMs: 0,
+        p95LatencyMs: 0,
+        p99LatencyMs: 0,
+        protocol: 0
+      };
+      if (this.players.length > 0) {
+        playersDelta = { removed: this.players.map((p) => p.uuid) };
+        this.players = [];
+        this.rebuildPlayerIndexes();
+      }
+    }
+    await this.probeDueBackends(probeEnd, backendPatchMap);
+    const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
+    const configPatch = diffObjectFields(prevConfig, this.config);
+    const tickDelta = {
+      uptimeSeconds: this.getUptimeSeconds(probeEnd),
+      ...latencyPoint ? { latencyPoint } : {},
+      ...this.status !== prevStatus ? { status: this.status } : {},
+      ...this.onlineSince !== prevOnlineSince ? { onlineSince: this.onlineSince } : {},
+      ...this.lastProbeAt !== prevLastProbeAt ? { lastProbeAt: this.lastProbeAt } : {},
+      ...this.lastProbeError !== prevLastProbeError ? { lastProbeError: this.lastProbeError } : {},
+      ...metricsPatch ? { metrics: metricsPatch } : {},
+      ...backendPatchMap.size > 0 ? { backends: { updated: Array.from(backendPatchMap.values()) } } : {},
+      ...playersDelta ? { players: playersDelta } : {},
+      ...configPatch ? { configPatch } : {}
+    };
+    return { tickDelta };
   }
   async executeCommand(rawInput) {
     const trimmed = rawInput.trim().slice(0, 240);
@@ -1418,99 +1417,52 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
       incrementalMessages.push(...extraMessages);
     };
     if (cmd === "help" || cmd === "?") {
-      emit("INFO", "Velocity", "Available console commands:");
-      emit("INFO", "Velocity", "  glist                    Show online players grouped by backend server");
-      emit("INFO", "Velocity", "  send <player> <server>   Transfer an online player to another backend node");
-      emit("INFO", "Velocity", "  kick <player> [reason]   Disconnect a player from the Velocity proxy");
-      emit("INFO", "Velocity", "  alert <message>          Broadcast a network-wide announcement");
-      emit("INFO", "Velocity", "  ping [node]              Probe backend server RTT latency");
-      emit("INFO", "Velocity", "  velocity info            Display proxy version, uptime, and JVM metrics");
-      emit("INFO", "Velocity", "  velocity plugins         List installed Hangar plugins and status");
-      emit("INFO", "Velocity", "  velocity reload          Reload velocity.toml and plugin listeners");
-      emit("INFO", "Velocity", "  start | stop | restart   Control proxy lifecycle state");
-      emit("INFO", "Velocity", "  clear                    Clear console log output");
+      emit("INFO", "VelocityProbe", "Available console commands:");
+      emit("INFO", "VelocityProbe", "  glist               Show live online player counts and SLP sample roster");
+      emit("INFO", "VelocityProbe", "  ping [node]         Run an immediate TCP SLP probe against proxy or backend node(s)");
+      emit("INFO", "VelocityProbe", "  velocity info       Display probed proxy version, status, uptime, and RTT");
+      emit("INFO", "VelocityProbe", "  velocity plugins    List installed Hangar plugins in data/plugins/");
+      emit("INFO", "VelocityProbe", "  clear               Clear console log output");
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
     }
     if (cmd === "glist" || cmd === "list") {
       emit(
         "INFO",
-        "Velocity",
-        `Total players online: ${this.metrics.onlinePlayers} / ${this.config.maxPlayers}`
+        "VelocityProbe",
+        `Proxy ${this.config.name} (${this.config.host}:${this.config.port}): ${this.metrics.onlinePlayers} / ${this.config.maxPlayers} online`
       );
+      if (this.players.length > 0) {
+        emit(
+          "INFO",
+          "VelocityProbe",
+          `SLP sample (${this.players.length}): ${this.players.map((p) => p.username).join(", ")}`
+        );
+      } else {
+        emit("INFO", "VelocityProbe", "No sampled player usernames reported in SLP response.");
+      }
       for (const b of this.backends) {
-        const serverPlayers = this.playersByServer.get(b.name);
-        let listStr = "";
-        if (serverPlayers && serverPlayers.size > 0) {
-          const names = [];
-          for (const p of serverPlayers.values()) {
-            names.push(p.username);
-          }
-          listStr = `: ${names.join(", ")}`;
-        }
-        const count = !b.isExternalProbe && this.config.mode === "managed" ? serverPlayers?.size ?? 0 : b.onlinePlayers;
-        emit("INFO", "Velocity", `[${b.name}] (${count})${listStr}`);
+        emit(
+          b.status === "offline" ? "WARN" : "INFO",
+          "HealthProbe",
+          `[${b.name}] (${b.onlinePlayers}/${b.maxPlayers}) \xB7 ${b.status}`
+        );
       }
-      collectNewEventsAndLogs([]);
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "send" || cmd === "server") {
-      const playerName = args[0];
-      const targetServer = args[1];
-      if (!playerName || !targetServer) {
-        emit("WARN", "Velocity", `Usage: ${cmd} <player> <server>`);
-        collectNewEventsAndLogs([]);
-        return { outputLogs, incrementalMessages };
-      }
-      const match = this.playerByLowerUsername.get(playerName.toLowerCase());
-      if (!match) {
-        emit("ERROR", "Velocity", `Player "${playerName}" is not currently online.`);
-        collectNewEventsAndLogs([]);
-        return { outputLogs, incrementalMessages };
-      }
-      try {
-        const prev = match.server;
-        const { player: updated, messages } = this.transferPlayer(match.uuid, targetServer);
-        emit("INFO", "Connection", `Moved ${updated.username} from ${prev} to ${updated.server}`);
-        collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      } catch (err) {
-        emit("ERROR", "Velocity", err instanceof Error ? err.message : "Transfer failed");
-        collectNewEventsAndLogs([]);
-      }
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "kick") {
-      const playerName = args[0];
-      if (!playerName) {
-        emit("WARN", "Velocity", "Usage: kick <player> [reason]");
-        collectNewEventsAndLogs([]);
-        return { outputLogs, incrementalMessages };
-      }
-      const match = this.playerByLowerUsername.get(playerName.toLowerCase());
-      if (!match) {
-        emit("ERROR", "Velocity", `Player "${playerName}" is not currently online.`);
-        collectNewEventsAndLogs([]);
-        return { outputLogs, incrementalMessages };
-      }
-      const reason = args.slice(1).join(" ") || "Disconnected by proxy operator";
-      const { messages } = this.kickPlayer(match.uuid);
-      emit("WARN", "Connection", `Kicked ${match.username} (${reason})`);
-      collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "alert" || cmd === "broadcast") {
-      const msg = args.join(" ").trim();
-      if (!msg) {
-        emit("WARN", "Velocity", `Usage: ${cmd} <message>`);
-        collectNewEventsAndLogs([]);
-        return { outputLogs, incrementalMessages };
-      }
-      this.addEvent("proxy", "info", `[Broadcast] ${msg}`);
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
     }
     if (cmd === "ping") {
       const target = args[0];
+      if (!target && this.backends.length === 0) {
+        const tick = await this.tick({ force: true });
+        emit(
+          this.status === "online" ? "INFO" : "ERROR",
+          "HealthProbe",
+          this.status === "online" ? `${this.config.name} (${this.config.host}:${this.config.port}) -> ${this.metrics.avgLatencyMs.toFixed(1)} ms \xB7 ${this.metrics.onlinePlayers} online` : `${this.config.name} (${this.config.host}:${this.config.port}) -> UNREACHABLE (${this.lastProbeError || "timeout"})`
+        );
+        collectNewEventsAndLogs([{ type: "telemetry:tick", payload: tick.tickDelta }]);
+        return { outputLogs, incrementalMessages };
+      }
       const nodes = target ? this.backends.filter((b) => b.name.toLowerCase() === target.toLowerCase()) : this.backends;
       if (nodes.length === 0) {
         emit("ERROR", "HealthProbe", `No backend node found matching "${target}"`);
@@ -1519,7 +1471,6 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
       }
       const results = await Promise.all(nodes.map((n) => this.pingBackendServer(n.id)));
       const updatedBackends = [];
-      const mergedMetricsPatch = {};
       for (const { node: res, messages } of results) {
         emit(
           res.status === "offline" ? "ERROR" : "INFO",
@@ -1529,20 +1480,12 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
         for (const msg of messages) {
           if (msg.type === "backends:delta" && msg.payload.updated) {
             updatedBackends.push(...msg.payload.updated);
-          } else if (msg.type === "proxy:status" && msg.payload.metrics) {
-            Object.assign(mergedMetricsPatch, msg.payload.metrics);
           }
         }
       }
       const extra = [];
       if (updatedBackends.length > 0) {
         extra.push({ type: "backends:delta", payload: { updated: updatedBackends } });
-      }
-      if (Object.keys(mergedMetricsPatch).length > 0) {
-        extra.push({
-          type: "proxy:status",
-          payload: { status: this.status, metrics: mergedMetricsPatch }
-        });
       }
       collectNewEventsAndLogs(extra);
       return { outputLogs, incrementalMessages };
@@ -1558,797 +1501,23 @@ var VelocityTelemetryEngine = class _VelocityTelemetryEngine {
       return { outputLogs, incrementalMessages };
     }
     if (cmd === "version" || cmd === "velocity" && (!args[0] || args[0].toLowerCase() === "info")) {
-      const upSec = this.status === "offline" ? 0 : Math.floor((Date.now() - this.startedAt) / 1e3);
-      emit("INFO", "Velocity", `${this.config.version} \xB7 Mode: ${this.config.mode} \xB7 Status: ${this.status}`);
+      const upSec = this.getUptimeSeconds();
       emit(
         "INFO",
-        "Velocity",
-        `Bind: ${this.config.host}:${this.config.port} \xB7 Uptime: ${upSec}s \xB7 Heap: ${this.metrics.memoryUsedMb}/${this.metrics.memoryMaxMb} MB \xB7 Avg RTT: ${this.metrics.avgLatencyMs.toFixed(1)}ms`
+        "VelocityProbe",
+        `${this.config.version || "Version unknown until probed"} \xB7 Status: ${this.status}`
+      );
+      emit(
+        "INFO",
+        "VelocityProbe",
+        `Target: ${this.config.host}:${this.config.port} \xB7 Online Uptime: ${upSec}s \xB7 Protocol: ${this.metrics.protocol || "\u2014"} \xB7 RTT: ${this.metrics.avgLatencyMs.toFixed(1)}ms`
       );
       collectNewEventsAndLogs([]);
       return { outputLogs, incrementalMessages };
     }
-    if (cmd === "reload" || cmd === "velocity" && args[0]?.toLowerCase() === "reload") {
-      const { messages } = this.performProxyAction("reload");
-      collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "stop" || cmd === "end") {
-      const { messages } = this.performProxyAction("stop");
-      collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "start") {
-      const { messages } = this.performProxyAction("start");
-      collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      return { outputLogs, incrementalMessages };
-    }
-    if (cmd === "restart") {
-      const { messages } = this.performProxyAction("restart");
-      collectNewEventsAndLogs(messages.filter((m) => m.type !== "event:new" && m.type !== "log:new"));
-      return { outputLogs, incrementalMessages };
-    }
-    emit("WARN", "Velocity", `Unknown command "${cmd}". Type "help" for a list of commands.`);
+    emit("WARN", "VelocityProbe", `Unknown command "${cmd}". Type "help" for a list of commands.`);
     collectNewEventsAndLogs([]);
     return { outputLogs, incrementalMessages };
-  }
-  getProbeIntervalMs() {
-    return this.config.probeIntervalMs;
-  }
-  async updateConfig(patch) {
-    const nextMode = patch.mode === "external" ? "external" : patch.mode === "managed" ? "managed" : this.config.mode;
-    const nextPort = patch.port !== void 0 ? Number(patch.port) : this.config.port;
-    const nextHost = patch.host !== void 0 ? String(patch.host).trim() : this.config.host;
-    const requestedInterval = patch.probeIntervalMs !== void 0 ? Number(patch.probeIntervalMs) : this.config.probeIntervalMs;
-    const minInterval = nextMode === "external" ? _VelocityTelemetryEngine.MIN_EXTERNAL_PROXY_PROBE_INTERVAL_MS : 1e3;
-    const nextInterval = Math.min(Math.max(Number.isFinite(requestedInterval) ? requestedInterval : minInterval, minInterval), 3e4);
-    if (nextMode === "external") {
-      await validateTargetHost(nextHost, nextPort);
-    }
-    const prevMode = this.config.mode;
-    this.config = {
-      ...this.config,
-      name: patch.name ? String(patch.name).trim().slice(0, 64) : this.config.name,
-      mode: nextMode,
-      host: nextHost,
-      port: nextPort,
-      maxPlayers: patch.maxPlayers !== void 0 ? Math.min(Math.max(Number(patch.maxPlayers), 1), 1e5) : this.config.maxPlayers,
-      probeIntervalMs: nextInterval
-    };
-    this.metrics.maxPlayers = this.config.maxPlayers;
-    this.lastProbeError = null;
-    if (nextMode === "managed") {
-      if (this.status === "unreachable") {
-        this.status = "online";
-      }
-      if (prevMode !== "managed") {
-        this.latencyStatsDirty = true;
-        this.recomputeManagedCounts();
-        this.flushLatencyStatsIfDirty();
-      }
-    } else if (prevMode !== "external") {
-      this.externalPercentilesDirty = true;
-      this.lastExternalRtt = null;
-    }
-    this.addEvent(
-      "proxy",
-      "info",
-      nextMode === "external" ? `Switched telemetry to live TCP SLP probe (${this.config.host}:${this.config.port}, ${nextInterval}ms interval)` : `Switched telemetry to managed local Velocity cluster (${this.config.name})`
-    );
-    return { ...this.config };
-  }
-  performProxyAction(action) {
-    this.clearStatusTransitionTimer();
-    const metricsPatch = {};
-    const backendPatchMap = /* @__PURE__ */ new Map();
-    let playersDelta;
-    let event;
-    if (action === "stop") {
-      const removedUuids = this.players.length > 0 ? this.players.map((p) => p.uuid) : [];
-      if (removedUuids.length > 0) {
-        playersDelta = { removed: removedUuids };
-      }
-      this.status = "offline";
-      this.players = [];
-      this.playersByServer.clear();
-      this.playerByUuid.clear();
-      this.playerByLowerUsername.clear();
-      this.latencyScratch.length = 0;
-      this.cachedLatencyStats = { avg: 20, p50: 20, p95: 32, p99: 38 };
-      this.latencyStatsDirty = false;
-      this.recomputeManagedCounts(backendPatchMap, metricsPatch);
-      this.setMetricField("onlinePlayers", 0, metricsPatch);
-      this.setMetricField("activeConnections", 0, metricsPatch);
-      this.setMetricField("packetsInPerSec", 0, metricsPatch);
-      this.setMetricField("packetsOutPerSec", 0, metricsPatch);
-      this.setMetricField("bandwidthMbps", 0, metricsPatch);
-      event = this.addEvent("proxy", "warning", `Proxy ${this.config.name} stopped by administrator`);
-    } else if (action === "start") {
-      this.status = "online";
-      this.startedAt = Date.now();
-      if (this.config.mode === "managed") {
-        const hadPlayers = this.players.length > 0;
-        const removedUuids = hadPlayers ? this.players.map((p) => p.uuid) : [];
-        this.seedInitialPlayers(backendPatchMap, metricsPatch);
-        if (hadPlayers) {
-          playersDelta = {
-            removed: removedUuids,
-            added: this.players.map((p) => ({ ...p }))
-          };
-        } else if (this.players.length > 0) {
-          playersDelta = { added: this.players.map((p) => ({ ...p })) };
-        }
-      }
-      event = this.addEvent("proxy", "success", `Proxy ${this.config.name} started on port ${this.config.port}`);
-    } else if (action === "restart") {
-      this.status = "reloading";
-      this.startedAt = Date.now();
-      this.scheduleStatusOnlineTransition(1800);
-      event = this.addEvent("proxy", "info", `Restarting Velocity proxy ${this.config.name} and draining Netty channels`);
-    } else {
-      this.status = "reloading";
-      this.scheduleStatusOnlineTransition(1200);
-      event = this.addEvent("proxy", "info", `Reloaded velocity.toml configuration and plugin listeners`);
-    }
-    const messages = [];
-    messages.push({
-      type: "proxy:status",
-      payload: {
-        status: this.status,
-        startedAt: this.startedAt,
-        uptimeSeconds: this.status === "offline" ? 0 : Math.floor((Date.now() - this.startedAt) / 1e3),
-        ...Object.keys(metricsPatch).length > 0 ? { metrics: metricsPatch } : {}
-      }
-    });
-    if (backendPatchMap.size > 0) {
-      messages.push({
-        type: "backends:delta",
-        payload: { updated: Array.from(backendPatchMap.values()) }
-      });
-    }
-    if (playersDelta) {
-      messages.push({ type: "players:delta", payload: playersDelta });
-    }
-    messages.push({ type: "event:new", payload: event });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { event, messages };
-  }
-  async addBackendServer(input) {
-    const cleanName = input.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-").slice(0, 32);
-    if (!cleanName) throw new Error("Backend server name is required");
-    if (this.backendByName.has(cleanName)) {
-      throw new Error(`Backend node "${cleanName}" already exists`);
-    }
-    const port = Number(input.port);
-    await validateTargetHost(input.host, port);
-    const node = {
-      id: cleanName,
-      name: cleanName,
-      host: input.host.trim(),
-      port,
-      status: "online",
-      onlinePlayers: 0,
-      maxPlayers: Math.min(Math.max(Number(input.maxPlayers || 100), 1), 1e4),
-      latencyMs: 0,
-      tps: 20,
-      version: "Paper 1.21.4",
-      motd: cleanName,
-      isExternalProbe: Boolean(input.isExternalProbe),
-      lastCheckedAt: Date.now()
-    };
-    if (node.isExternalProbe) {
-      const probe = await pingMinecraftServer(node.host, node.port);
-      node.status = probe.online ? "online" : "offline";
-      node.latencyMs = probe.latencyMs;
-      node.onlinePlayers = probe.onlinePlayers;
-      node.maxPlayers = probe.maxPlayers || node.maxPlayers;
-      node.version = probe.version;
-      node.motd = probe.motd || cleanName;
-      node.lastError = probe.error;
-    } else {
-      node.latencyMs = round1(3 + Math.random() * 6);
-    }
-    this.backends.push(node);
-    this.backendById.set(node.id, node);
-    this.backendByName.set(node.name, node);
-    const metricsPatch = {};
-    if (this.config.mode === "managed" && node.status !== "offline" && node.onlinePlayers > 0) {
-      this.adjustTotalOnlinePlayers(node.onlinePlayers, metricsPatch);
-    }
-    const evt = this.addEvent("node", "success", `Registered backend node ${node.name} (${node.host}:${node.port})`);
-    const messages = [
-      { type: "backends:delta", payload: { added: [{ ...node }] } }
-    ];
-    if (Object.keys(metricsPatch).length > 0) {
-      messages.push({
-        type: "proxy:status",
-        payload: { status: this.status, metrics: metricsPatch }
-      });
-    }
-    messages.push({ type: "event:new", payload: evt });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { node: { ...node }, messages };
-  }
-  removeBackendServer(id) {
-    const target = this.backendById.get(id);
-    if (!target) throw new Error("Backend node not found");
-    const metricsPatch = {};
-    const backendPatchMap = /* @__PURE__ */ new Map();
-    this.backends = this.backends.filter((b) => b.id !== id);
-    this.backendById.delete(target.id);
-    this.backendByName.delete(target.name);
-    if (this.config.mode === "managed" && target.status !== "offline" && target.onlinePlayers > 0) {
-      this.adjustTotalOnlinePlayers(-target.onlinePlayers, metricsPatch);
-    }
-    const fallback = this.backends[0]?.name || "lobby-01";
-    const playerUpdates = [];
-    const displacedBucket = this.playersByServer.get(target.name);
-    let displacedCount = 0;
-    if (displacedBucket && displacedBucket.size > 0) {
-      for (const player of Array.from(displacedBucket.values())) {
-        this.movePlayerInIndex(player, target.name, fallback);
-        playerUpdates.push({ uuid: player.uuid, server: fallback });
-        displacedCount++;
-      }
-      if (displacedCount > 0) {
-        this.adjustBackendPlayerCount(fallback, displacedCount, backendPatchMap, metricsPatch);
-      }
-    }
-    const evt = this.addEvent("node", "warning", `Removed backend node ${target.name} from proxy routing`);
-    const messages = [
-      {
-        type: "backends:delta",
-        payload: {
-          removed: [id],
-          ...backendPatchMap.size > 0 ? { updated: Array.from(backendPatchMap.values()) } : {}
-        }
-      }
-    ];
-    if (playerUpdates.length > 0) {
-      messages.push({ type: "players:delta", payload: { updated: playerUpdates } });
-    }
-    if (Object.keys(metricsPatch).length > 0) {
-      messages.push({
-        type: "proxy:status",
-        payload: { status: this.status, metrics: metricsPatch }
-      });
-    }
-    messages.push({ type: "event:new", payload: evt });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { messages };
-  }
-  async pingBackendServer(id) {
-    const idx = this.backends.findIndex((b) => b.id === id);
-    if (idx === -1) throw new Error("Backend node not found");
-    const node = this.backends[idx];
-    const prevEffectiveCount = node.status !== "offline" ? node.onlinePlayers : 0;
-    let updated;
-    let evt;
-    if (node.isExternalProbe) {
-      const res = await pingMinecraftServer(node.host, node.port);
-      updated = {
-        ...node,
-        status: res.online ? res.latencyMs > 120 ? "degraded" : "online" : "offline",
-        latencyMs: res.latencyMs,
-        onlinePlayers: res.onlinePlayers,
-        maxPlayers: res.maxPlayers || node.maxPlayers,
-        version: res.version || node.version,
-        motd: res.motd || node.motd,
-        lastCheckedAt: Date.now(),
-        lastError: res.error
-      };
-      this.replaceBackendAt(idx, updated);
-      evt = this.addEvent(
-        "node",
-        res.online ? "info" : "error",
-        res.online ? `Probed ${node.name} (${node.host}:${node.port}): ${res.latencyMs}ms \xB7 ${res.onlinePlayers} online` : `Probe failed for ${node.name}: ${res.error || "Unreachable"}`
-      );
-    } else {
-      const measured = round1(Math.max(1.8, node.latencyMs + (Math.random() - 0.5) * 1.4));
-      updated = {
-        ...node,
-        latencyMs: measured,
-        lastCheckedAt: Date.now(),
-        status: measured > 90 ? "degraded" : "online"
-      };
-      this.replaceBackendAt(idx, updated);
-      evt = this.addEvent("node", "info", `Health ping ${node.name} completed in ${measured}ms`);
-    }
-    const metricsPatch = {};
-    if (this.config.mode === "managed") {
-      const nextEffectiveCount = updated.status !== "offline" ? updated.onlinePlayers : 0;
-      this.adjustTotalOnlinePlayers(nextEffectiveCount - prevEffectiveCount, metricsPatch);
-    }
-    const patch = diffObjectFields(node, updated);
-    const messages = [];
-    if (patch) {
-      messages.push({ type: "backends:delta", payload: { updated: [{ id: updated.id, ...patch }] } });
-    }
-    if (Object.keys(metricsPatch).length > 0) {
-      messages.push({
-        type: "proxy:status",
-        payload: { status: this.status, metrics: metricsPatch }
-      });
-    }
-    messages.push({ type: "event:new", payload: evt });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { node: { ...updated }, messages };
-  }
-  transferPlayer(uuid, targetServerName) {
-    const player = this.playerByUuid.get(uuid);
-    if (!player) throw new Error("Player session not found");
-    const backend = this.backendByName.get(targetServerName);
-    if (!backend || backend.status === "offline") {
-      throw new Error(`Target server "${targetServerName}" is unavailable`);
-    }
-    const prevServer = player.server;
-    const backendPatchMap = /* @__PURE__ */ new Map();
-    const metricsPatch = {};
-    this.movePlayerInIndex(player, prevServer, backend.name);
-    if (prevServer !== backend.name) {
-      this.adjustBackendPlayerCount(prevServer, -1, backendPatchMap, metricsPatch);
-      this.adjustBackendPlayerCount(backend.name, 1, backendPatchMap, metricsPatch);
-    }
-    const evt = this.addEvent("player", "info", `Transferred ${player.username} from ${prevServer} \u2192 ${backend.name}`);
-    const messages = [
-      { type: "players:delta", payload: { updated: [{ uuid: player.uuid, server: player.server }] } }
-    ];
-    if (backendPatchMap.size > 0) {
-      messages.push({
-        type: "backends:delta",
-        payload: { updated: Array.from(backendPatchMap.values()) }
-      });
-    }
-    if (Object.keys(metricsPatch).length > 0) {
-      messages.push({
-        type: "proxy:status",
-        payload: { status: this.status, metrics: metricsPatch }
-      });
-    }
-    messages.push({ type: "event:new", payload: evt });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { player: { ...player }, messages };
-  }
-  kickPlayer(uuid) {
-    const player = this.playerByUuid.get(uuid);
-    if (!player) throw new Error("Player session not found");
-    const idx = this.players.indexOf(player);
-    if (idx !== -1) {
-      this.players.splice(idx, 1);
-    }
-    this.removePlayerFromIndex(player);
-    this.latencyStatsDirty = true;
-    const backendPatchMap = /* @__PURE__ */ new Map();
-    const metricsPatch = {};
-    this.adjustBackendPlayerCount(player.server, -1, backendPatchMap, metricsPatch);
-    this.flushLatencyStatsIfDirty(metricsPatch);
-    const evt = this.addEvent("player", "warning", `Disconnected ${player.username} from proxy`);
-    const messages = [
-      { type: "players:delta", payload: { removed: [uuid] } }
-    ];
-    if (backendPatchMap.size > 0) {
-      messages.push({
-        type: "backends:delta",
-        payload: { updated: Array.from(backendPatchMap.values()) }
-      });
-    }
-    if (Object.keys(metricsPatch).length > 0) {
-      messages.push({
-        type: "proxy:status",
-        payload: { status: this.status, metrics: metricsPatch }
-      });
-    }
-    messages.push({ type: "event:new", payload: evt });
-    const latestLog = this.getLatestLog();
-    if (latestLog) messages.push({ type: "log:new", payload: latestLog });
-    return { username: player.username, messages };
-  }
-  async probeDueExternalBackends(now, backendPatchMap, metricsPatch) {
-    const dueNodes = this.backends.filter(
-      (b) => b.isExternalProbe && now - b.lastCheckedAt >= _VelocityTelemetryEngine.EXTERNAL_BACKEND_PROBE_INTERVAL_MS
-    );
-    if (dueNodes.length === 0) return;
-    const BATCH_SIZE = 4;
-    for (let i = 0; i < dueNodes.length; i += BATCH_SIZE) {
-      const batch = dueNodes.slice(i, i + BATCH_SIZE);
-      await Promise.allSettled(
-        batch.map(async (target) => {
-          const res = await pingMinecraftServer(target.host, target.port, 2500);
-          const idx = this.backends.findIndex((b) => b.id === target.id);
-          if (idx === -1) return;
-          const current = this.backends[idx];
-          const prevEffectiveCount = current.status !== "offline" ? current.onlinePlayers : 0;
-          const updated = {
-            ...current,
-            status: res.online ? res.latencyMs > 120 ? "degraded" : "online" : "offline",
-            latencyMs: res.latencyMs,
-            onlinePlayers: res.onlinePlayers,
-            maxPlayers: res.maxPlayers || current.maxPlayers,
-            version: res.version || current.version,
-            motd: res.motd || current.motd,
-            lastCheckedAt: Date.now(),
-            lastError: res.error
-          };
-          this.replaceBackendAt(idx, updated);
-          if (this.config.mode === "managed") {
-            const nextEffectiveCount = updated.status !== "offline" ? updated.onlinePlayers : 0;
-            this.adjustTotalOnlinePlayers(nextEffectiveCount - prevEffectiveCount, metricsPatch);
-          }
-          const patch = diffObjectFields(current, updated);
-          if (patch) {
-            const existing = backendPatchMap.get(updated.id) ?? { id: updated.id };
-            backendPatchMap.set(updated.id, { ...existing, ...patch });
-          }
-        })
-      );
-    }
-  }
-  async tick() {
-    this.tickCount++;
-    const now = Date.now();
-    let newEvent;
-    const prevStatus = this.status;
-    const prevLastProbeError = this.lastProbeError;
-    if (this.status === "offline") {
-      const point2 = {
-        timestamp: now,
-        avgMs: 0,
-        p95Ms: 0,
-        p99Ms: 0,
-        proxyOverheadMs: 0,
-        onlinePlayers: 0
-      };
-      this.pushLatencyHistoryPoint(point2);
-      return {
-        tickDelta: {
-          uptimeSeconds: 0,
-          latencyPoint: point2
-        }
-      };
-    }
-    const backendPatchMap = /* @__PURE__ */ new Map();
-    if (this.config.mode === "external") {
-      const prevMetrics = { ...this.metrics };
-      const prevConfig = { ...this.config };
-      let playersDelta2;
-      const probe = await pingMinecraftServer(this.config.host, this.config.port);
-      const probeEnd = Date.now();
-      if (probe.online) {
-        this.status = "online";
-        this.lastProbeError = null;
-        this.config.version = probe.version || this.config.version;
-        this.config.motd = probe.motd || this.config.motd;
-        this.config.maxPlayers = probe.maxPlayers || this.config.maxPlayers;
-        const rtt = probe.latencyMs;
-        if (this.externalPercentilesDirty || this.lastExternalRtt !== rtt) {
-          this.lastExternalRtt = rtt;
-          this.externalPercentilesDirty = false;
-          const histCount = Math.min(19, this.latencyHistory.length);
-          const histStart = this.latencyHistory.length - histCount;
-          this.externalRttScratch.length = histCount + 1;
-          for (let i = 0; i < histCount; i++) {
-            this.externalRttScratch[i] = this.latencyHistory[histStart + i].avgMs;
-          }
-          this.externalRttScratch[histCount] = rtt;
-          this.externalRttScratch.sort((a, b) => a - b);
-          const len = this.externalRttScratch.length;
-          this.cachedExternalPercentiles = {
-            p50: this.externalRttScratch[Math.floor(len * 0.5)] ?? rtt,
-            p95: this.externalRttScratch[Math.floor(len * 0.95)] ?? rtt,
-            p99: this.externalRttScratch[Math.floor(len * 0.99)] ?? rtt
-          };
-        }
-        const { p50, p95, p99 } = this.cachedExternalPercentiles;
-        this.metrics = {
-          ...this.metrics,
-          onlinePlayers: probe.onlinePlayers,
-          maxPlayers: probe.maxPlayers || this.config.maxPlayers,
-          avgLatencyMs: round1(rtt),
-          p50LatencyMs: round1(p50),
-          p95LatencyMs: round1(p95),
-          p99LatencyMs: round1(p99),
-          proxyOverheadMs: round1(Math.max(0.4, rtt * 0.04)),
-          activeConnections: probe.onlinePlayers,
-          packetsInPerSec: probe.onlinePlayers * 42,
-          packetsOutPerSec: probe.onlinePlayers * 86,
-          bandwidthMbps: round1(probe.onlinePlayers * 0.24)
-        };
-        const shouldSyncExternalPlayers = probe.samplePlayers.length > 0 && (this.players.length === 0 || probeEnd - this.lastPlayersSyncAt >= _VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS);
-        if (shouldSyncExternalPlayers) {
-          this.lastPlayersSyncAt = probeEnd;
-          const roundedRtt = Math.round(rtt);
-          const protoStr = String(probe.protocol || "767");
-          const seenUuids = /* @__PURE__ */ new Set();
-          const added = [];
-          const updated = [];
-          const nextPlayers = [];
-          let rosterOrLatencyMutated = false;
-          for (let i = 0; i < probe.samplePlayers.length; i++) {
-            const sp = probe.samplePlayers[i];
-            const uuid = sp.id || makeUuid(sp.name);
-            seenUuids.add(uuid);
-            const existing = this.playerByUuid.get(uuid);
-            if (!existing) {
-              const created = {
-                uuid,
-                username: sp.name,
-                server: this.config.name,
-                latencyMs: roundedRtt,
-                clientBrand: "External SLP Sample",
-                protocolVersion: protoStr,
-                connectedAt: probeEnd - i * 3e4,
-                region: "external"
-              };
-              added.push({ ...created });
-              nextPlayers.push(created);
-              rosterOrLatencyMutated = true;
-            } else {
-              const patch = { uuid };
-              let hasFieldPatch = false;
-              if (existing.username !== sp.name) {
-                existing.username = sp.name;
-                patch.username = sp.name;
-                hasFieldPatch = true;
-              }
-              if (existing.server !== this.config.name) {
-                existing.server = this.config.name;
-                patch.server = this.config.name;
-                hasFieldPatch = true;
-              }
-              if (existing.latencyMs !== roundedRtt) {
-                existing.latencyMs = roundedRtt;
-                patch.latencyMs = roundedRtt;
-                hasFieldPatch = true;
-                this.latencyStatsDirty = true;
-              }
-              if (existing.protocolVersion !== protoStr) {
-                existing.protocolVersion = protoStr;
-                patch.protocolVersion = protoStr;
-                hasFieldPatch = true;
-              }
-              if (hasFieldPatch) {
-                updated.push(patch);
-                rosterOrLatencyMutated = true;
-              }
-              nextPlayers.push(existing);
-            }
-          }
-          const removed = [];
-          for (const existing of this.players) {
-            if (!seenUuids.has(existing.uuid)) {
-              removed.push(existing.uuid);
-              rosterOrLatencyMutated = true;
-            }
-          }
-          if (rosterOrLatencyMutated) {
-            this.players = nextPlayers;
-            this.sortPlayersAlphabetically();
-            this.rebuildPlayerIndexes();
-            if (added.length > 0 || updated.length > 0 || removed.length > 0) {
-              playersDelta2 = {};
-              if (added.length > 0) playersDelta2.added = added;
-              if (updated.length > 0) playersDelta2.updated = updated;
-              if (removed.length > 0) playersDelta2.removed = removed;
-            }
-            this.flushLatencyStatsIfDirty();
-          }
-        }
-      } else {
-        this.status = "unreachable";
-        this.lastProbeError = probe.error || "Target Velocity server unreachable";
-        this.metrics = {
-          ...this.metrics,
-          avgLatencyMs: 0,
-          p50LatencyMs: 0,
-          p95LatencyMs: 0,
-          p99LatencyMs: 0,
-          onlinePlayers: 0,
-          activeConnections: 0
-        };
-      }
-      await this.probeDueExternalBackends(probeEnd, backendPatchMap);
-      const point2 = {
-        timestamp: probeEnd,
-        avgMs: this.metrics.avgLatencyMs,
-        p95Ms: this.metrics.p95LatencyMs,
-        p99Ms: this.metrics.p99LatencyMs,
-        proxyOverheadMs: this.metrics.proxyOverheadMs,
-        onlinePlayers: this.metrics.onlinePlayers
-      };
-      this.pushLatencyHistoryPoint(point2);
-      const metricsPatch2 = diffObjectFields(prevMetrics, this.metrics);
-      const configPatch = diffObjectFields(prevConfig, this.config);
-      const tickDelta2 = {
-        uptimeSeconds: Math.floor((probeEnd - this.startedAt) / 1e3),
-        latencyPoint: point2,
-        ...this.status !== prevStatus ? { status: this.status } : {},
-        ...this.lastProbeError !== prevLastProbeError ? { lastProbeError: this.lastProbeError } : {},
-        ...metricsPatch2 ? { metrics: metricsPatch2 } : {},
-        ...backendPatchMap.size > 0 ? { backends: { updated: Array.from(backendPatchMap.values()) } } : {},
-        ...playersDelta2 ? { players: playersDelta2 } : {},
-        ...configPatch ? { configPatch } : {}
-      };
-      return { tickDelta: tickDelta2 };
-    }
-    this.lastProbeError = null;
-    const metricsPatch = {};
-    const onlineBackends = [];
-    for (let i = 0; i < this.backends.length; i++) {
-      const b = this.backends[i];
-      if (!b.isExternalProbe) {
-        const jitter = (Math.random() - 0.48) * 1.1;
-        const baseTarget = b.name.includes("eu") ? 18 : b.name.includes("survival") ? 6.8 : 3.9;
-        const nextLat = round1(Math.max(1.5, Math.min(48, b.latencyMs * 0.7 + (baseTarget + jitter) * 0.3)));
-        const nextTps = round1(Math.min(20, Math.max(18.6, b.tps + (Math.random() - 0.48) * 0.08)));
-        const nextStatus = nextLat > 80 || nextTps < 18 ? "degraded" : "online";
-        const patch = { id: b.id };
-        let hasPatch = false;
-        if (b.latencyMs !== nextLat) {
-          b.latencyMs = nextLat;
-          patch.latencyMs = nextLat;
-          hasPatch = true;
-        }
-        if (b.tps !== nextTps) {
-          b.tps = nextTps;
-          patch.tps = nextTps;
-          hasPatch = true;
-        }
-        if (b.status !== nextStatus) {
-          const prevOffline = b.status === "offline";
-          const nextOffline = nextStatus === "offline";
-          if (prevOffline !== nextOffline && b.onlinePlayers > 0) {
-            this.adjustTotalOnlinePlayers(nextOffline ? -b.onlinePlayers : b.onlinePlayers, metricsPatch);
-          }
-          b.status = nextStatus;
-          patch.status = nextStatus;
-          hasPatch = true;
-        }
-        if (b.lastCheckedAt !== now) {
-          b.lastCheckedAt = now;
-          patch.lastCheckedAt = now;
-          hasPatch = true;
-        }
-        if (hasPatch) {
-          backendPatchMap.set(b.id, patch);
-        }
-      }
-      if (b.status !== "offline") {
-        onlineBackends.push(b);
-      }
-    }
-    await this.probeDueExternalBackends(now, backendPatchMap, metricsPatch);
-    let addedPlayer;
-    let removedUuid;
-    const updatedPlayersMap = /* @__PURE__ */ new Map();
-    if (now - this.lastPlayerChurnAt >= _VelocityTelemetryEngine.PLAYER_CHURN_INTERVAL_MS && onlineBackends.length > 0) {
-      this.lastPlayerChurnAt = now;
-      const roll = Math.random();
-      if (roll < 0.35 && this.players.length < PLAYER_NAMES.length) {
-        const available = [];
-        for (const n of PLAYER_NAMES) {
-          if (!this.playerByLowerUsername.has(n.toLowerCase())) {
-            available.push(n);
-          }
-        }
-        if (available.length > 0) {
-          const username = available[Math.floor(Math.random() * available.length)];
-          const backend = onlineBackends[Math.floor(Math.random() * onlineBackends.length)];
-          const joined = {
-            uuid: makeUuid(username),
-            username,
-            server: backend.name,
-            latencyMs: Math.round(14 + Math.random() * 38),
-            clientBrand: CLIENT_BRANDS[Math.floor(Math.random() * CLIENT_BRANDS.length)],
-            protocolVersion: "1.21.4 (769)",
-            connectedAt: now,
-            region: REGIONS[Math.floor(Math.random() * REGIONS.length)]
-          };
-          this.insertPlayerSorted(joined);
-          this.addPlayerToIndex(joined);
-          this.adjustBackendPlayerCount(joined.server, 1, backendPatchMap, metricsPatch);
-          this.latencyStatsDirty = true;
-          addedPlayer = { ...joined };
-          newEvent = this.addEvent("player", "info", `${joined.username} connected \u2192 ${backend.name}`);
-        }
-      } else if (roll < 0.62 && this.players.length > 10) {
-        const idx = Math.floor(Math.random() * this.players.length);
-        const [left] = this.players.splice(idx, 1);
-        this.removePlayerFromIndex(left);
-        this.adjustBackendPlayerCount(left.server, -1, backendPatchMap, metricsPatch);
-        this.latencyStatsDirty = true;
-        removedUuid = left.uuid;
-        newEvent = this.addEvent("player", "info", `${left.username} disconnected from ${left.server}`);
-      } else if (this.players.length > 0 && onlineBackends.length > 1) {
-        const idx = Math.floor(Math.random() * this.players.length);
-        const player = this.players[idx];
-        const from = player.server;
-        let dest = null;
-        let seenChoices = 0;
-        for (const b of onlineBackends) {
-          if (b.name !== from) {
-            seenChoices++;
-            if (Math.random() < 1 / seenChoices) {
-              dest = b;
-            }
-          }
-        }
-        if (dest) {
-          this.movePlayerInIndex(player, from, dest.name);
-          this.adjustBackendPlayerCount(from, -1, backendPatchMap, metricsPatch);
-          this.adjustBackendPlayerCount(dest.name, 1, backendPatchMap, metricsPatch);
-          updatedPlayersMap.set(player.uuid, { uuid: player.uuid, server: dest.name });
-          newEvent = this.addEvent("player", "info", `${player.username} switched ${from} \u2192 ${dest.name}`);
-        }
-      }
-    }
-    if (this.players.length > 0 && now - this.lastPlayersSyncAt >= _VelocityTelemetryEngine.PLAYER_ROSTER_SYNC_INTERVAL_MS) {
-      this.lastPlayersSyncAt = now;
-      const len = this.players.length;
-      const batchSize = Math.min(len, _VelocityTelemetryEngine.MAX_LATENCY_JITTER_BATCH);
-      for (let step = 0; step < batchSize; step++) {
-        const idx = (this.latencyJitterCursor + step) % len;
-        const p = this.players[idx];
-        const nextLat = Math.max(8, Math.min(140, Math.round(p.latencyMs + (Math.random() - 0.5) * 4)));
-        if (nextLat !== p.latencyMs) {
-          p.latencyMs = nextLat;
-          this.latencyStatsDirty = true;
-          if (!addedPlayer || addedPlayer.uuid !== p.uuid) {
-            const existing = updatedPlayersMap.get(p.uuid) ?? { uuid: p.uuid };
-            existing.latencyMs = nextLat;
-            updatedPlayersMap.set(p.uuid, existing);
-          } else {
-            addedPlayer.latencyMs = nextLat;
-          }
-        }
-      }
-      this.latencyJitterCursor = (this.latencyJitterCursor + batchSize) % len;
-    }
-    this.flushLatencyStatsIfDirty(metricsPatch);
-    const activeCount = this.metrics.onlinePlayers;
-    this.setMetricField("proxyOverheadMs", round1(1.1 + Math.random() * 0.6), metricsPatch);
-    this.setMetricField("packetsInPerSec", Math.round(activeCount * (54 + Math.random() * 14)), metricsPatch);
-    this.setMetricField("packetsOutPerSec", Math.round(activeCount * (108 + Math.random() * 22)), metricsPatch);
-    this.setMetricField("bandwidthMbps", round1(activeCount * (0.26 + Math.random() * 0.08)), metricsPatch);
-    this.setMetricField(
-      "cpuPercent",
-      round1(Math.min(95, 6.5 + activeCount * 0.38 + Math.random() * 2.4)),
-      metricsPatch
-    );
-    const point = {
-      timestamp: now,
-      avgMs: this.metrics.avgLatencyMs,
-      p95Ms: this.metrics.p95LatencyMs,
-      p99Ms: this.metrics.p99LatencyMs,
-      proxyOverheadMs: this.metrics.proxyOverheadMs,
-      onlinePlayers: activeCount
-    };
-    this.pushLatencyHistoryPoint(point);
-    let playersDelta;
-    if (addedPlayer || removedUuid || updatedPlayersMap.size > 0) {
-      playersDelta = {};
-      if (addedPlayer) playersDelta.added = [addedPlayer];
-      if (removedUuid) playersDelta.removed = [removedUuid];
-      if (updatedPlayersMap.size > 0) playersDelta.updated = Array.from(updatedPlayersMap.values());
-    }
-    const tickDelta = {
-      uptimeSeconds: Math.floor((now - this.startedAt) / 1e3),
-      latencyPoint: point,
-      ...this.status !== prevStatus ? { status: this.status } : {},
-      ...this.lastProbeError !== prevLastProbeError ? { lastProbeError: this.lastProbeError } : {},
-      ...Object.keys(metricsPatch).length > 0 ? { metrics: metricsPatch } : {},
-      ...backendPatchMap.size > 0 ? { backends: { updated: Array.from(backendPatchMap.values()) } } : {},
-      ...playersDelta ? { players: playersDelta } : {}
-    };
-    return {
-      tickDelta,
-      newEvent,
-      newLog: newEvent ? this.getLatestLog() : void 0
-    };
   }
 };
 
@@ -2520,11 +1689,9 @@ var PORT = Number(process.env.PORT) || 3e3;
 async function bootstrap() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
-  const initialPlugins = await seedDefaultPluginsIfEmpty();
+  const initialPlugins = await getInstalledPlugins();
   let broadcast = () => void 0;
-  const engine = new VelocityTelemetryEngine(initialPlugins, (statusPayload) => {
-    broadcast({ type: "proxy:status", payload: statusPayload });
-  });
+  const engine = new VelocityTelemetryEngine(initialPlugins);
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (request, socket, head) => {
@@ -2560,8 +1727,9 @@ async function bootstrap() {
   };
   const telemetryScheduler = new RateLimitedTelemetryScheduler({
     intervalMs: engine.getProbeIntervalMs(),
-    minIntervalMs: engine.getMode() === "external" ? 5e3 : 1e3,
+    minIntervalMs: 5e3,
     onTick: async () => {
+      const prevVersion = engine.getCurrentVersion();
       const tick = await engine.tick();
       if (wss.clients.size > 0) {
         broadcast({
@@ -2574,6 +1742,13 @@ async function bootstrap() {
         if (tick.newLog) {
           broadcast({ type: "log:new", payload: tick.newLog });
         }
+      }
+      const nextVersion = engine.getCurrentVersion();
+      if (nextVersion && nextVersion !== prevVersion) {
+        checkVelocityVersion(nextVersion).then((velStatus) => {
+          engine.setVelocityUpdate(velStatus);
+          broadcast({ type: "velocityUpdate:updated", payload: velStatus });
+        }).catch(() => void 0);
       }
     },
     onError: (err) => {
@@ -2597,7 +1772,7 @@ async function bootstrap() {
       payload: engine.getState()
     };
     ws.send(JSON.stringify(initPayload));
-    if (wasIdle) {
+    if (wasIdle && engine.getState().status !== "paused") {
       void telemetryScheduler.resume(true);
     }
   });
@@ -2650,35 +1825,26 @@ async function bootstrap() {
   app.get("/api/state", (_req, res) => {
     res.json(engine.getState());
   });
-  app.post("/api/proxy/action", (req, res) => {
-    const action = req.body?.action;
-    if (action !== "reload" && action !== "restart" && action !== "start" && action !== "stop") {
-      res.status(400).json({ error: "Invalid proxy action" });
-      return;
-    }
-    const { messages } = engine.performProxyAction(action);
-    broadcastAll(messages);
-    res.json({ ok: true, state: engine.getState() });
-  });
-  app.post("/api/proxy/upgrade", async (_req, res) => {
+  app.post("/api/proxy/probe", async (_req, res) => {
     try {
-      if (engine.getMode() !== "managed") {
-        res.status(400).json({ error: "Remote external proxies cannot be upgraded from this panel." });
-        return;
-      }
-      const latest = await checkVelocityVersion(engine.getCurrentVersion());
-      if (!latest.latestVersion) {
-        res.status(502).json({ error: latest.error || "Could not resolve latest Velocity release from PaperMC" });
-        return;
-      }
-      const { messages } = engine.applyVelocityUpgrade(latest.latestVersion);
-      broadcastAll(messages);
+      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
       res.json({ ok: true, state: engine.getState() });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : "Proxy upgrade failed"
+        error: err instanceof Error ? err.message : "Probe execution failed"
       });
     }
+  });
+  app.post("/api/proxy/monitoring", async (req, res) => {
+    const paused = Boolean(req.body?.paused);
+    const { messages } = engine.setMonitoringPaused(paused);
+    broadcastAll(messages);
+    if (paused) {
+      telemetryScheduler.pause();
+    } else if (hasActiveClients()) {
+      await telemetryScheduler.resume(true);
+    }
+    res.json({ ok: true, state: engine.getState() });
   });
   app.post("/api/updates/check", async (_req, res) => {
     try {
@@ -2690,7 +1856,7 @@ async function bootstrap() {
       engine.setVelocityUpdate(velStatus);
       const pluginsDelta = engine.setPlugins(allPlugins);
       const outdatedPlugins = allPlugins.filter((p) => p.updateAvailable).length;
-      const summary = `${velStatus.outdated ? "Velocity update available" : "Velocity up to date"} \xB7 ${outdatedPlugins} plugin update${outdatedPlugins === 1 ? "" : "s"} available`;
+      const summary = `${!velStatus.currentVersion ? "Latest Velocity build fetched from PaperMC" : velStatus.outdated ? "Velocity update available" : "Velocity up to date"} \xB7 ${outdatedPlugins} plugin update${outdatedPlugins === 1 ? "" : "s"} available`;
       const evt = engine.addEvent(
         "proxy",
         velStatus.outdated || outdatedPlugins > 0 ? "warning" : "success",
@@ -2710,15 +1876,17 @@ async function bootstrap() {
   });
   app.put("/api/proxy/config", async (req, res) => {
     try {
-      const prevState = engine.getState().config;
-      const updated = await engine.updateConfig(req.body || {});
-      const targetChanged = prevState.mode !== updated.mode || prevState.host !== updated.host || prevState.port !== updated.port;
+      const { config: updated, targetChanged, messages } = await engine.updateConfig(req.body || {});
       telemetryScheduler.configure({
         intervalMs: updated.probeIntervalMs,
-        minIntervalMs: updated.mode === "external" ? 5e3 : 1e3
+        minIntervalMs: 5e3
       });
-      broadcast({ type: "config:updated", payload: updated });
-      await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: targetChanged });
+      broadcastAll(messages);
+      if (hasActiveClients()) {
+        await telemetryScheduler.resume(targetChanged);
+      } else if (targetChanged) {
+        await telemetryScheduler.triggerNow({ allowTargetSwitchBurst: true });
+      }
       res.json({ ok: true, config: updated, state: engine.getState() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Invalid proxy config" });
@@ -2730,8 +1898,7 @@ async function bootstrap() {
         name: String(req.body?.name || ""),
         host: String(req.body?.host || ""),
         port: Number(req.body?.port || 25565),
-        maxPlayers: Number(req.body?.maxPlayers || 100),
-        isExternalProbe: Boolean(req.body?.isExternalProbe)
+        maxPlayers: Number(req.body?.maxPlayers || 0)
       });
       broadcastAll(messages);
       res.status(201).json({ ok: true, node });
@@ -2755,27 +1922,6 @@ async function bootstrap() {
       res.json({ ok: true });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : "Backend node not found" });
-    }
-  });
-  app.post("/api/players/:uuid/transfer", (req, res) => {
-    try {
-      const { player, messages } = engine.transferPlayer(
-        req.params.uuid,
-        String(req.body?.server || "")
-      );
-      broadcastAll(messages);
-      res.json({ ok: true, player });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Transfer failed" });
-    }
-  });
-  app.post("/api/players/:uuid/kick", (req, res) => {
-    try {
-      const { username, messages } = engine.kickPlayer(req.params.uuid);
-      broadcastAll(messages);
-      res.json({ ok: true, username });
-    } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : "Player not found" });
     }
   });
   app.post("/api/console/command", async (req, res) => {
