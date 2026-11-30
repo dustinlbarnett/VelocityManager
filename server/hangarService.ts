@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import type {
   HangarProjectSummary,
   HangarVersionInfo,
@@ -8,11 +10,22 @@ import type {
 } from '../src/types/velocity.ts';
 
 const HANGAR_API_BASE = 'https://hangar.papermc.io/api/v1';
-const ALLOWED_DOWNLOAD_HOSTS = new Set(['hangar.papermc.io', 'hangarcdn.papermc.io']);
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'hangar.papermc.io',
+  'hangarcdn.papermc.io',
+  'download.geysermc.org',
+  'cdn.modrinth.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'ci.lucko.me',
+  'ci.viaversion.com',
+  'ci.codemc.io',
+]);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PLUGINS_DIR = path.resolve(DATA_DIR, 'plugins');
 const MANIFEST_PATH = path.resolve(DATA_DIR, 'plugins-manifest.json');
-const MAX_PLUGIN_JAR_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+const MAX_PLUGIN_JAR_BYTES = 64 * 1024 * 1024; // 64 MB safety cap (Geyser-Velocity is ~48 MiB)
 
 const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
@@ -36,12 +49,106 @@ function confinePluginPath(fileName: string): string {
   return resolved;
 }
 
-function validateDownloadUrl(rawUrl: string): string {
+function isBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.toLowerCase().replace(/^::ffff:/, '');
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+    if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
+      return true;
+    }
+    if (ip.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validateDownloadUrl(
+  rawUrl: string,
+  extraAllowedHosts: Set<string> = new Set()
+): Promise<string> {
   const parsed = new URL(rawUrl);
-  if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
-    throw new Error(`Disallowed download host: ${parsed.hostname}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error(`Disallowed download URL protocol or credentials for ${parsed.hostname}`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (net.isIP(hostname)) {
+    throw new Error(`Direct IP plugin download hosts are disallowed: ${hostname}`);
+  }
+  if (!ALLOWED_DOWNLOAD_HOSTS.has(hostname) && !extraAllowedHosts.has(hostname)) {
+    throw new Error(`Disallowed download host: ${hostname}`);
+  }
+  const resolved = await dns.lookup(hostname, { all: true });
+  if (resolved.length === 0 || resolved.some((entry) => isBlockedIp(entry.address))) {
+    throw new Error(`Resolved download host ${hostname} is blocked by network policy`);
   }
   return parsed.toString();
+}
+
+async function fetchSafeArtifact(
+  initialUrl: string,
+  extraAllowedHosts: Set<string>
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+  const maxRedirects = 6;
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const validatedUrl = await validateDownloadUrl(currentUrl, extraAllowedHosts);
+    const res = await fetch(validatedUrl, {
+      headers: { 'User-Agent': 'VelocityManager-Dashboard/1.0' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      await res.body?.cancel().catch(() => undefined);
+      if (!location) {
+        throw new Error(`Redirect response (${res.status}) missing Location header`);
+      }
+      currentUrl = new URL(location, validatedUrl).toString();
+      continue;
+    }
+
+    return { response: res, finalUrl: validatedUrl };
+  }
+
+  throw new Error('Too many redirects while downloading plugin JAR');
+}
+
+function extractJarFileNameFromHeaders(res: Response, fallback: string): string {
+  const disposition = res.headers.get('content-disposition') || '';
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = path.basename(decodeURIComponent(utf8Match[1].trim()));
+      if (decoded.toLowerCase().endsWith('.jar')) return decoded;
+    } catch {
+      // Ignore malformed encoding
+    }
+  }
+  const plainMatch = disposition.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+  if (plainMatch?.[1]) {
+    const candidate = plainMatch[1].trim();
+    if (!candidate.startsWith('=?') && candidate.toLowerCase().endsWith('.jar')) {
+      return path.basename(candidate);
+    }
+  }
+  return fallback;
 }
 
 async function ensureDirs(): Promise<void> {
@@ -286,42 +393,50 @@ export async function installHangarPlugin(
   const latestVersion =
     versions.find((v) => v.channelName.toLowerCase() === 'release')?.name || versions[0].name;
 
+  const extraAllowedHosts = new Set<string>();
+  if (chosen.externalUrl) {
+    try {
+      const extUrl = new URL(chosen.externalUrl);
+      if (extUrl.protocol === 'https:' && !net.isIP(extUrl.hostname)) {
+        extraAllowedHosts.add(extUrl.hostname.toLowerCase());
+      }
+    } catch {
+      // Ignore malformed externalUrl
+    }
+  }
+
   const fallbackJarName = `${safeSlug}-${chosen.name.replace(/[^a-zA-Z0-9._-]/g, '_')}.jar`;
-  const rawFileName = chosen.fileName || fallbackJarName;
-  const targetPath = confinePluginPath(rawFileName);
+  let targetPath = confinePluginPath(chosen.fileName || fallbackJarName);
   let actualSizeBytes = chosen.sizeBytes ?? 0;
   let actualSha256 = chosen.sha256Hash;
 
-  // Download the real JAR artifact from Hangar CDN when a direct downloadUrl exists
+  // Download from Hangar download endpoint (or direct Hangar CDN / verified externalUrl)
   const downloadTarget =
     chosen.downloadUrl ||
     `${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions/${encodeURIComponent(
       chosen.name
     )}/VELOCITY/download`;
 
-  const validatedUrl = validateDownloadUrl(downloadTarget);
-  const dlRes = await fetch(validatedUrl, {
-    headers: { 'User-Agent': 'VelocityManager-Dashboard/1.0' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(25000),
-  });
+  const { response: dlRes } = await fetchSafeArtifact(downloadTarget, extraAllowedHosts);
 
   if (dlRes.ok) {
-    // Check final URL host after redirects
-    if (dlRes.url) {
-      validateDownloadUrl(dlRes.url);
-    }
+    const resolvedFileName =
+      chosen.fileName || extractJarFileNameFromHeaders(dlRes, fallbackJarName);
+    targetPath = confinePluginPath(
+      resolvedFileName.toLowerCase().endsWith('.jar') ? resolvedFileName : `${resolvedFileName}.jar`
+    );
 
     const declaredLength = Number(dlRes.headers.get('content-length') || 0);
     if (Number.isFinite(declaredLength) && declaredLength > MAX_PLUGIN_JAR_BYTES) {
       await dlRes.body?.cancel().catch(() => undefined);
-      throw new Error('Plugin artifact exceeds 50 MB safety limit');
+      throw new Error('Plugin artifact exceeds 64 MB safety limit');
     }
 
     await ensureDirs();
     const tempPath = `${targetPath}.tmp-${crypto.randomUUID()}`;
     const hasher = crypto.createHash('sha256');
     let downloadedBytes = 0;
+    let checkedMagic = false;
 
     const handle = await fs.open(tempPath, 'w');
     try {
@@ -331,16 +446,29 @@ export async function installHangarPlugin(
           const { done, value } = await reader.read();
           if (done) break;
           if (!value || value.byteLength === 0) continue;
+          if (!checkedMagic) {
+            if (value.byteLength < 2 || value[0] !== 0x50 || value[1] !== 0x4b) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error(
+                'Download URL did not return a valid JAR archive (expected ZIP/JAR binary)'
+              );
+            }
+            checkedMagic = true;
+          }
           downloadedBytes += value.byteLength;
           if (downloadedBytes > MAX_PLUGIN_JAR_BYTES) {
             await reader.cancel().catch(() => undefined);
-            throw new Error('Plugin artifact exceeds 50 MB safety limit');
+            throw new Error('Plugin artifact exceeds 64 MB safety limit');
           }
           hasher.update(value);
           await handle.write(value);
         }
       }
       await handle.close();
+
+      if (downloadedBytes === 0) {
+        throw new Error('Downloaded plugin archive was empty');
+      }
 
       actualSizeBytes = downloadedBytes;
       actualSha256 = hasher.digest('hex');
@@ -357,7 +485,7 @@ export async function installHangarPlugin(
     }
   } else if (chosen.externalUrl) {
     throw new Error(
-      `This version uses an external download link on Hangar (${chosen.externalUrl}) instead of a direct Hangar artifact.`
+      `This version uses an external download link on Hangar (${chosen.externalUrl}) that returned HTTP ${dlRes.status}.`
     );
   } else {
     throw new Error(`Failed to download plugin JAR from Hangar (HTTP ${dlRes.status})`);

@@ -110,7 +110,7 @@ async function bootstrap() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
-  const wssBridge = new WebSocketServer({ noServer: true });
+  const wssBridge = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 * 1024 });
 
   server.on('upgrade', (request, socket, head) => {
     const reqPath = (request.url || '').split('?')[0];
@@ -806,7 +806,11 @@ async function bootstrap() {
     try {
       const result = await bridgeManager.callRpc('config.read', {}, 15_000);
       if (!result.ok || !result.data || typeof result.data.content !== 'string') {
-        res.status(400).json({ error: result.message || 'Unable to read velocity.toml from bridge' });
+        const rawErr = result.message || 'Unable to read velocity.toml from bridge';
+        const friendlyErr = rawErr.includes('Unsupported bridge action')
+          ? 'Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v1.1.0+) from Server & Bridge, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.'
+          : rawErr;
+        res.status(400).json({ error: friendlyErr });
         return;
       }
       res.json({
@@ -1170,7 +1174,7 @@ async function bootstrap() {
         const binary = await readPluginBinaryForBridge(plugin);
         if (binary) {
           const rpcRes = await bridgeManager
-            .callRpc('plugin.install', binary, 30_000)
+            .callRpc('plugin.install', binary, 60_000)
             .catch(() => ({ ok: false }));
           syncedToProxy = rpcRes.ok;
           if (rpcRes.ok && !plugin.enabled) {
@@ -1243,7 +1247,7 @@ async function bootstrap() {
         const binary = await readPluginBinaryForBridge(plugin);
         if (binary) {
           const rpcRes = await bridgeManager
-            .callRpc('plugin.install', binary, 30_000)
+            .callRpc('plugin.install', binary, 60_000)
             .catch(() => ({ ok: false }));
           syncedToProxy = rpcRes.ok;
         }

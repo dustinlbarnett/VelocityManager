@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Plugin(
     id = "velocitymanager-bridge",
     name = "VelocityManagerBridge",
-    version = "1.0.0",
+    version = "1.1.0",
     description = "Authenticated real-time management bridge for VelocityManager",
     authors = {"VelocityManager"}
 )
