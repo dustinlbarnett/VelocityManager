@@ -64,10 +64,15 @@ public class VelocityManagerBridgePlugin {
     private static final Gson GSON = new Gson();
     private static final PlainTextComponentSerializer PLAIN_TEXT = PlainTextComponentSerializer.plainText();
 
+    private static final int MAX_TOML_BYTES = 512 * 1024;
+
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataDirectory;
     private final Path pluginsDirectory;
+    private final Path serverRoot;
+    private final Path velocityTomlPath;
+    private final Path velocityBackupPath;
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "velocitymanager-bridge");
@@ -92,7 +97,17 @@ public class VelocityManagerBridgePlugin {
         this.proxy = proxy;
         this.logger = logger;
         this.dataDirectory = dataDirectory;
-        this.pluginsDirectory = dataDirectory.getParent() != null ? dataDirectory.getParent() : Path.of("plugins");
+        this.pluginsDirectory = (dataDirectory.getParent() != null ? dataDirectory.getParent() : Path.of("plugins"))
+            .toAbsolutePath()
+            .normalize();
+        this.serverRoot = (this.pluginsDirectory.getParent() != null ? this.pluginsDirectory.getParent() : Path.of("."))
+            .toAbsolutePath()
+            .normalize();
+        this.velocityTomlPath = this.serverRoot.resolve("velocity.toml").normalize();
+        this.velocityBackupPath = this.serverRoot.resolve("velocity.toml.bak").normalize();
+        if (!this.velocityTomlPath.startsWith(this.serverRoot) || !this.velocityBackupPath.startsWith(this.serverRoot)) {
+            throw new SecurityException("Resolved velocity.toml paths escape server root");
+        }
     }
 
     @Subscribe
@@ -342,6 +357,10 @@ public class VelocityManagerBridgePlugin {
     }
 
     private void sendRpcResult(String id, boolean ok, String message, List<String> output) {
+        sendRpcResult(id, ok, message, output, null);
+    }
+
+    private void sendRpcResult(String id, boolean ok, String message, List<String> output, JsonObject data) {
         JsonObject res = new JsonObject();
         res.addProperty("type", "bridge:rpc:result");
         res.addProperty("id", id);
@@ -355,6 +374,9 @@ public class VelocityManagerBridgePlugin {
                 arr.add(line);
             }
             res.add("output", arr);
+        }
+        if (data != null) {
+            res.add("data", data);
         }
         sendJson(res);
     }
@@ -517,10 +539,137 @@ public class VelocityManagerBridgePlugin {
                     scheduler.schedule(() -> proxy.shutdown(Component.text(reason)), 250, TimeUnit.MILLISECONDS);
                 }
 
+                case "config.read" -> {
+                    if (!Files.exists(velocityTomlPath)) {
+                        sendRpcResult(id, false, "velocity.toml not found in server directory", null);
+                        return;
+                    }
+                    long size = Files.size(velocityTomlPath);
+                    if (size > MAX_TOML_BYTES) {
+                        sendRpcResult(id, false, "velocity.toml exceeds maximum allowed size (512 KB)", null);
+                        return;
+                    }
+                    String content = Files.readString(velocityTomlPath, StandardCharsets.UTF_8);
+                    sendRpcResult(id, true, "Loaded velocity.toml", null, buildTomlMetadataPayload(content));
+                }
+
+                case "config.write" -> {
+                    if (!params.has("content") || !params.get("content").isJsonPrimitive()) {
+                        sendRpcResult(id, false, "TOML content is required", null);
+                        return;
+                    }
+                    String nextContent = params.get("content").getAsString();
+                    byte[] encoded = nextContent.getBytes(StandardCharsets.UTF_8);
+                    if (encoded.length == 0 || encoded.length > MAX_TOML_BYTES) {
+                        sendRpcResult(id, false, "velocity.toml content must be between 1 byte and 512 KB", null);
+                        return;
+                    }
+                    if (Files.exists(velocityTomlPath)) {
+                        Files.copy(velocityTomlPath, velocityBackupPath, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    Path tmpToml = serverRoot.resolve("velocity.toml.tmp").normalize();
+                    if (!tmpToml.startsWith(serverRoot)) {
+                        throw new SecurityException("Temporary TOML path escapes server root");
+                    }
+                    Files.write(tmpToml, encoded);
+                    Files.move(tmpToml, velocityTomlPath, StandardCopyOption.REPLACE_EXISTING);
+
+                    CapturingCommandSource source = new CapturingCommandSource();
+                    proxy.getCommandManager().executeAsync(source, "velocity reload").whenComplete((ok, err) -> {
+                        if (err != null) {
+                            sendRpcResult(
+                                id,
+                                false,
+                                "Saved velocity.toml (backup created), but reload failed: " + err.getMessage(),
+                                source.lines,
+                                buildTomlMetadataPayloadSafe(nextContent)
+                            );
+                        } else {
+                            sendRpcResult(
+                                id,
+                                true,
+                                "Saved velocity.toml, backed up previous config, and reloaded Velocity",
+                                source.lines,
+                                buildTomlMetadataPayloadSafe(nextContent)
+                            );
+                            scheduler.schedule(this::sendSnapshotSafe, 300, TimeUnit.MILLISECONDS);
+                        }
+                    });
+                }
+
+                case "config.restore" -> {
+                    if (!Files.exists(velocityBackupPath)) {
+                        sendRpcResult(id, false, "No velocity.toml.bak backup exists on the Velocity server", null);
+                        return;
+                    }
+                    long backupSize = Files.size(velocityBackupPath);
+                    if (backupSize == 0 || backupSize > MAX_TOML_BYTES) {
+                        sendRpcResult(id, false, "Backup file velocity.toml.bak is empty or exceeds 512 KB", null);
+                        return;
+                    }
+                    String backupContent = Files.readString(velocityBackupPath, StandardCharsets.UTF_8);
+                    Path tmpToml = serverRoot.resolve("velocity.toml.tmp").normalize();
+                    if (!tmpToml.startsWith(serverRoot)) {
+                        throw new SecurityException("Temporary TOML path escapes server root");
+                    }
+                    Files.writeString(tmpToml, backupContent, StandardCharsets.UTF_8);
+                    Files.move(tmpToml, velocityTomlPath, StandardCopyOption.REPLACE_EXISTING);
+
+                    CapturingCommandSource source = new CapturingCommandSource();
+                    proxy.getCommandManager().executeAsync(source, "velocity reload").whenComplete((ok, err) -> {
+                        if (err != null) {
+                            sendRpcResult(
+                                id,
+                                false,
+                                "Restored velocity.toml.bak, but reload failed: " + err.getMessage(),
+                                source.lines,
+                                buildTomlMetadataPayloadSafe(backupContent)
+                            );
+                        } else {
+                            sendRpcResult(
+                                id,
+                                true,
+                                "Restored velocity.toml from backup and reloaded Velocity",
+                                source.lines,
+                                buildTomlMetadataPayloadSafe(backupContent)
+                            );
+                            scheduler.schedule(this::sendSnapshotSafe, 300, TimeUnit.MILLISECONDS);
+                        }
+                    });
+                }
+
                 default -> sendRpcResult(id, false, "Unsupported bridge action: " + action, null);
             }
         } catch (Exception ex) {
             sendRpcResult(id, false, ex.getMessage() != null ? ex.getMessage() : "Bridge action failed", null);
+        }
+    }
+
+    private JsonObject buildTomlMetadataPayload(String content) throws IOException {
+        JsonObject data = new JsonObject();
+        data.addProperty("content", content);
+        data.addProperty("sizeBytes", content.getBytes(StandardCharsets.UTF_8).length);
+        data.addProperty("lastModifiedAt", Files.exists(velocityTomlPath)
+            ? Files.getLastModifiedTime(velocityTomlPath).toMillis()
+            : System.currentTimeMillis());
+        boolean hasBackup = Files.exists(velocityBackupPath);
+        data.addProperty("hasBackup", hasBackup);
+        if (hasBackup) {
+            data.addProperty("backupUpdatedAt", Files.getLastModifiedTime(velocityBackupPath).toMillis());
+        }
+        return data;
+    }
+
+    private JsonObject buildTomlMetadataPayloadSafe(String content) {
+        try {
+            return buildTomlMetadataPayload(content);
+        } catch (IOException ex) {
+            JsonObject fallback = new JsonObject();
+            fallback.addProperty("content", content);
+            fallback.addProperty("sizeBytes", content.getBytes(StandardCharsets.UTF_8).length);
+            fallback.addProperty("lastModifiedAt", System.currentTimeMillis());
+            fallback.addProperty("hasBackup", Files.exists(velocityBackupPath));
+            return fallback;
         }
     }
 

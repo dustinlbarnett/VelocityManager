@@ -20,6 +20,7 @@ VelocityManager is built strictly for **direct management and monitoring of a Ve
 - **Dynamic Backend Server Management (`Backend Servers`)** — Register and unregister backend Paper/Folia/Minecraft servers directly on the live Velocity proxy via the bridge while tracking live health and latency checks.
 - **PaperMC Hangar Plugin Manager (`Hangar Plugins`)** — Browse, filter, and install Velocity-compatible plugins from Hangar with SHA-256 checksum verification, push plugin JARs directly to your managed Velocity server over the bridge, toggle enable/disable, and trigger remote `velocity reload` or graceful shutdowns.
 - **Velocity Server Console (`Console`)** — Live-streaming Velocity log viewer and interactive console supporting direct Velocity command execution over the bridge alongside local diagnostic utilities.
+- **Velocity Config Editor (`Velocity Config`)** — Edit your server's live `velocity.toml` via synchronized **Guided Form** and **Raw TOML** views with syntax validation, comment preservation, automatic `velocity.toml.bak` backups, one-click backup restore, and instant `velocity reload` execution over the bridge.
 - **Encrypted Configuration Backup & Restore (`Server & Bridge`)** — Export and restore portable configuration backups containing your server endpoint, backend nodes, and protected bridge/admin settings.
 
 ---

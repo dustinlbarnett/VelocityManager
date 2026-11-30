@@ -262,3 +262,17 @@ export type WsServerMessage =
   | { type: 'logs:cleared'; payload?: { initialLog?: ConsoleLogEntry } }
   | { type: 'velocityUpdate:updated'; payload: VelocityUpdateStatus }
   | { type: 'bridge:updated'; payload: BridgeStatus };
+
+export interface VelocityTomlState {
+  content: string;
+  hasBackup: boolean;
+  backupUpdatedAt: number | null;
+  lastModifiedAt: number | null;
+  sizeBytes: number;
+}
+
+export interface VelocityTomlSaveResult extends VelocityTomlState {
+  ok: boolean;
+  message: string;
+  output?: string[];
+}

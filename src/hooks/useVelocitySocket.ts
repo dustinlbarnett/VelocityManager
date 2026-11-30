@@ -10,6 +10,8 @@ import type {
   PluginsDelta,
   ProxyConfig,
   VelocityDashboardState,
+  VelocityTomlSaveResult,
+  VelocityTomlState,
   WsClientMessage,
   WsServerMessage,
 } from '../types/velocity';
@@ -639,6 +641,28 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
     [token]
   );
 
+  const fetchVelocityToml = useCallback(
+    () => requestJson<VelocityTomlState>('/api/proxy/toml'),
+    [requestJson]
+  );
+
+  const saveVelocityToml = useCallback(
+    (content: string) =>
+      requestJson<VelocityTomlSaveResult>('/api/proxy/toml', {
+        method: 'PUT',
+        body: JSON.stringify({ content }),
+      }),
+    [requestJson]
+  );
+
+  const restoreVelocityToml = useCallback(
+    () =>
+      requestJson<VelocityTomlSaveResult>('/api/proxy/toml/restore', {
+        method: 'POST',
+      }),
+    [requestJson]
+  );
+
   return {
     state,
     wsState,
@@ -669,5 +693,8 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
     revealBridgeToken,
     rotateBridgeToken,
     downloadBridgeAsset,
+    fetchVelocityToml,
+    saveVelocityToml,
+    restoreVelocityToml,
   };
 }

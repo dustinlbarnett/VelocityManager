@@ -39,6 +39,7 @@ export interface BridgeRpcResponse {
   ok: boolean;
   message?: string;
   output?: string[];
+  data?: Record<string, unknown>;
 }
 
 interface BridgeSocket extends WebSocket {
@@ -195,6 +196,7 @@ export class VelocityBridgeManager {
             ok?: boolean;
             message?: string;
             output?: unknown;
+            data?: unknown;
             payload?: unknown;
           };
 
@@ -255,6 +257,10 @@ export class VelocityBridgeManager {
                 output: Array.isArray(msg.output)
                   ? msg.output.filter((line): line is string => typeof line === 'string')
                   : undefined,
+                data:
+                  msg.data && typeof msg.data === 'object' && !Array.isArray(msg.data)
+                    ? (msg.data as Record<string, unknown>)
+                    : undefined,
               });
             }
             return;

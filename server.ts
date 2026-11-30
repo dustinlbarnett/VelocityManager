@@ -37,6 +37,7 @@ import {
 } from './server/configStore.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
 import { createZipArchive } from './server/zipBuilder.ts';
+import { parseVelocityToml } from './src/utils/velocityToml.ts';
 import {
   checkLoginRateLimit,
   extractBearerToken,
@@ -801,6 +802,144 @@ async function bootstrap() {
   });
 
   // Live Proxy Lifecycle & Player Management (via Velocity Bridge)
+  app.get('/api/proxy/toml', requireAuth, async (_req, res) => {
+    try {
+      const result = await bridgeManager.callRpc('config.read', {}, 15_000);
+      if (!result.ok || !result.data || typeof result.data.content !== 'string') {
+        res.status(400).json({ error: result.message || 'Unable to read velocity.toml from bridge' });
+        return;
+      }
+      res.json({
+        content: result.data.content,
+        hasBackup: Boolean(result.data.hasBackup),
+        backupUpdatedAt:
+          typeof result.data.backupUpdatedAt === 'number' ? result.data.backupUpdatedAt : null,
+        lastModifiedAt:
+          typeof result.data.lastModifiedAt === 'number' ? result.data.lastModifiedAt : null,
+        sizeBytes:
+          typeof result.data.sizeBytes === 'number'
+            ? result.data.sizeBytes
+            : Buffer.byteLength(result.data.content, 'utf8'),
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Unable to read velocity.toml',
+      });
+    }
+  });
+
+  app.put('/api/proxy/toml', requireAuth, async (req, res) => {
+    try {
+      const content = req.body?.content;
+      if (typeof content !== 'string' || !content.trim()) {
+        res.status(400).json({ error: 'velocity.toml content cannot be empty' });
+        return;
+      }
+      const byteLength = Buffer.byteLength(content, 'utf8');
+      if (byteLength > 512 * 1024) {
+        res.status(400).json({ error: 'velocity.toml exceeds maximum allowed size (512 KB)' });
+        return;
+      }
+
+      const parsed = parseVelocityToml(content);
+      if (!parsed.ok) {
+        const location =
+          parsed.line !== undefined
+            ? ` (line ${parsed.line}${parsed.column !== undefined ? `, column ${parsed.column}` : ''})`
+            : '';
+        res.status(400).json({ error: `Invalid TOML syntax${location}: ${parsed.error}` });
+        return;
+      }
+
+      const result = await bridgeManager.callRpc('config.write', { content }, 20_000);
+      const evt = engine.addEvent(
+        'proxy',
+        result.ok ? 'success' : 'error',
+        result.message || 'Updated velocity.toml on Velocity server'
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      if (!result.ok) {
+        res.status(400).json({
+          error: result.message || 'Failed to save velocity.toml',
+          output: result.output,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        message: result.message || 'Saved velocity.toml and reloaded Velocity',
+        output: result.output,
+        content:
+          result.data && typeof result.data.content === 'string' ? result.data.content : content,
+        hasBackup: result.data ? Boolean(result.data.hasBackup) : true,
+        backupUpdatedAt:
+          result.data && typeof result.data.backupUpdatedAt === 'number'
+            ? result.data.backupUpdatedAt
+            : Date.now(),
+        lastModifiedAt:
+          result.data && typeof result.data.lastModifiedAt === 'number'
+            ? result.data.lastModifiedAt
+            : Date.now(),
+        sizeBytes:
+          result.data && typeof result.data.sizeBytes === 'number'
+            ? result.data.sizeBytes
+            : byteLength,
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Failed to update velocity.toml',
+      });
+    }
+  });
+
+  app.post('/api/proxy/toml/restore', requireAuth, async (_req, res) => {
+    try {
+      const result = await bridgeManager.callRpc('config.restore', {}, 20_000);
+      const evt = engine.addEvent(
+        'proxy',
+        result.ok ? 'warning' : 'error',
+        result.message || 'Restored velocity.toml from backup'
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      if (!result.ok || !result.data || typeof result.data.content !== 'string') {
+        res.status(400).json({
+          error: result.message || 'Failed to restore velocity.toml backup',
+          output: result.output,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        message: result.message || 'Restored velocity.toml from backup and reloaded Velocity',
+        output: result.output,
+        content: result.data.content,
+        hasBackup: Boolean(result.data.hasBackup),
+        backupUpdatedAt:
+          typeof result.data.backupUpdatedAt === 'number' ? result.data.backupUpdatedAt : null,
+        lastModifiedAt:
+          typeof result.data.lastModifiedAt === 'number'
+            ? result.data.lastModifiedAt
+            : Date.now(),
+        sizeBytes:
+          typeof result.data.sizeBytes === 'number'
+            ? result.data.sizeBytes
+            : Buffer.byteLength(result.data.content, 'utf8'),
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Failed to restore velocity.toml backup',
+      });
+    }
+  });
+
   app.post('/api/proxy/reload', requireAuth, async (_req, res) => {
     try {
       const result = await bridgeManager.callRpc('proxy.reload');

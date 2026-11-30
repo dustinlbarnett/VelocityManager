@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  FileCode2,
   LogOut,
   Menu,
   Moon,
@@ -21,11 +22,12 @@ import { BackendNodesPanel } from './components/BackendNodesPanel';
 import { PlayersPanel } from './components/PlayersPanel';
 import { HangarPluginsPanel } from './components/HangarPluginsPanel';
 import { ProxyConfigPanel } from './components/ProxyConfigPanel';
+import { VelocityTomlPanel } from './components/VelocityTomlPanel';
 import { TerminalPanel } from './components/TerminalPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { LoginScreen } from './components/LoginScreen';
 
-type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
+type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'toml' | 'config';
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -101,6 +103,9 @@ export default function App() {
     revealBridgeToken,
     rotateBridgeToken,
     downloadBridgeAsset,
+    fetchVelocityToml,
+    saveVelocityToml,
+    restoreVelocityToml,
   } = useVelocitySocket({
     token: isConfigured ? authToken : null,
     onUnauthorized: handleUnauthorized,
@@ -177,6 +182,7 @@ export default function App() {
     { id: 'players', label: 'Players', Icon: Users, count: state?.metrics.onlinePlayers },
     { id: 'plugins', label: 'Hangar Plugins', Icon: Package, count: state?.plugins.length },
     { id: 'terminal', label: 'Console', Icon: Terminal, count: state?.logs.length },
+    { id: 'toml', label: 'Velocity Config', Icon: FileCode2 },
     { id: 'config', label: 'Server & Bridge', Icon: Sliders },
   ];
 
@@ -446,6 +452,14 @@ export default function App() {
               bridgeConnected={state.bridge.connected}
               onRunCommand={sendConsoleCommand}
               onClearLogs={clearConsoleLogs}
+            />
+          ) : activeTab === 'toml' ? (
+            <VelocityTomlPanel
+              bridgeConnected={state.bridge.connected}
+              onFetchToml={fetchVelocityToml}
+              onSaveToml={saveVelocityToml}
+              onRestoreToml={restoreVelocityToml}
+              onNavigateToBridge={() => setActiveTab('config')}
             />
           ) : (
             <ProxyConfigPanel

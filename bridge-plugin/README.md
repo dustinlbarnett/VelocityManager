@@ -7,6 +7,7 @@ Lightweight Velocity 3.3+ companion plugin that gives VelocityManager full real-
 - Execute real Velocity console commands and receive command output live
 - Dynamically register/unregister Velocity backend servers
 - Sync Hangar plugins (`install`, `update`, `enable`, `disable`, `uninstall`) straight to `plugins/`
+- Read, back up (`velocity.toml.bak`), update, restore, and reload `velocity.toml` safely from the dashboard
 - Trigger `velocity reload` or graceful `shutdown` remotely
 
 ## Installation
