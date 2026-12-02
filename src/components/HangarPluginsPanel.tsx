@@ -18,7 +18,7 @@ import type {
 } from '../types/velocity';
 
 interface HangarPluginsPanelProps {
-  authToken: string;
+  authToken: string | null;
   onUnauthorized?: () => void;
   installedPlugins: InstalledPlugin[];
   bridgeConnected: boolean;
@@ -146,9 +146,8 @@ export function HangarPluginsPanel({
 
       const res = await fetch(`/api/hangar/projects?${params.toString()}`, {
         signal: controller.signal,
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'same-origin',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (res.status === 401) {
         onUnauthorized?.();
@@ -215,9 +214,8 @@ export function HangarPluginsPanel({
     try {
       const res = await fetch(`/api/hangar/projects/${encodeURIComponent(slug)}/versions`, {
         signal: controller.signal,
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'same-origin',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (res.status === 401) {
         onUnauthorized?.();

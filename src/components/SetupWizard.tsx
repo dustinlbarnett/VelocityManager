@@ -147,7 +147,11 @@ export function SetupWizard({ theme, onToggleTheme, onSetupComplete }: SetupWiza
     try {
       const res = await fetch('/api/setup/complete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'VelocityManager',
+        },
         body: JSON.stringify({
           name: name.trim(),
           host: host.trim(),

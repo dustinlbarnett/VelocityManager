@@ -100,11 +100,12 @@ function applyPluginsDelta(current: InstalledPlugin[], delta: PluginsDelta): Ins
 }
 
 interface UseVelocitySocketOptions {
+  enabled: boolean;
   token: string | null;
   onUnauthorized: () => void;
 }
 
-export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOptions) {
+export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocitySocketOptions) {
   const [state, setState] = useState<VelocityDashboardState | null>(null);
   const [wsState, setWsState] = useState<WsConnectionState>('connecting');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(Date.now());
@@ -119,11 +120,12 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
   onUnauthorizedRef.current = onUnauthorized;
 
   const fetchInitialSnapshot = useCallback(
-    async (authToken: string, signal: AbortSignal) => {
+    async (authToken: string | null, signal: AbortSignal) => {
       try {
         const res = await fetch('/api/state', {
           signal,
-          headers: { Authorization: `Bearer ${authToken}` },
+          credentials: 'same-origin',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         });
         if (res.status === 401) {
           onUnauthorizedRef.current();
@@ -143,7 +145,7 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
     []
   );
 
-  const connect = useCallback((authToken: string) => {
+  const connect = useCallback((authToken: string | null) => {
     if (disposedRef.current) return;
 
     if (reconnectTimerRef.current !== null) {
@@ -158,8 +160,10 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
     wsRef.current = ws;
 
     ws.onopen = () => {
-      const authMsg: WsClientMessage = { type: 'auth', token: authToken };
-      ws.send(JSON.stringify(authMsg));
+      if (authToken) {
+        const authMsg: WsClientMessage = { type: 'auth', token: authToken };
+        ws.send(JSON.stringify(authMsg));
+      }
     };
 
     ws.onmessage = (event) => {
@@ -285,7 +289,7 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
   }, []);
 
   useEffect(() => {
-    if (!token) {
+    if (!enabled) {
       disposedRef.current = true;
       hasWsInitRef.current = false;
       setState(null);
@@ -328,15 +332,17 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
         wsRef.current = null;
       }
     };
-  }, [token, connect, fetchInitialSnapshot]);
+  }, [enabled, token, connect, fetchInitialSnapshot]);
 
   const requestJson = useCallback(
     async <T,>(url: string, options?: RequestInit): Promise<T> => {
       setActionError(null);
       const res = await fetch(url, {
         ...options,
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'VelocityManager',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(options?.headers || {}),
         },
@@ -385,6 +391,7 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
   const downloadConfigBackup = useCallback(async () => {
     setActionError(null);
     const res = await fetch('/api/config/backup', {
+      credentials: 'same-origin',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
@@ -611,6 +618,7 @@ export function useVelocitySocket({ token, onUnauthorized }: UseVelocitySocketOp
     async (kind: 'jar' | 'bundle' | 'config', filename: string) => {
       setActionError(null);
       const res = await fetch(`/api/bridge/plugin/${kind}`, {
+        credentials: 'same-origin',
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },

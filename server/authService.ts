@@ -7,7 +7,9 @@ const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
   ? crypto.createHash('sha256').update(process.env.SESSION_SECRET).digest()
   : crypto.randomBytes(32);
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const SESSION_COOKIE_NAME = 'vm_session';
+export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,32}$/;
 
 export function validateUsername(raw: unknown): string {
@@ -115,6 +117,25 @@ export function extractBearerToken(authorizationHeader?: string): string | null 
   if (!authorizationHeader || typeof authorizationHeader !== 'string') return null;
   const match = authorizationHeader.match(/^Bearer\s+(\S+)$/i);
   return match ? match[1] : null;
+}
+
+export function extractCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key !== name) continue;
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!rawVal) return null;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return null;
 }
 
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;

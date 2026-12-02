@@ -41,8 +41,11 @@ import { parseVelocityToml } from './src/utils/velocityToml.ts';
 import {
   checkLoginRateLimit,
   extractBearerToken,
+  extractCookieValue,
   hashPassword,
   issueSessionToken,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
   validatePassword,
   validateUsername,
   verifyPassword,
@@ -84,6 +87,7 @@ function resolveBridgeUrl(req?: express.Request): string {
 
 async function bootstrap() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   const hasPrebuiltJar = fsSync.existsSync(PREBUILT_BRIDGE_JAR_PATH);
@@ -264,17 +268,83 @@ async function bootstrap() {
     runBackgroundUpdateChecks();
   }
 
-  wss.on('connection', (ws: HeartbeatSocket) => {
+  const isHttpsRequest = (req: http.IncomingMessage): boolean => {
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const rawProto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+    if (rawProto) {
+      return rawProto.split(',')[0].trim().toLowerCase() === 'https';
+    }
+    return Boolean((req as express.Request).secure);
+  };
+
+  const isSameOriginRequest = (req: http.IncomingMessage): boolean => {
+    const originHeader = req.headers.origin;
+    if (!originHeader || typeof originHeader !== 'string') return false;
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      const forwardedHost = req.headers['x-forwarded-host'];
+      const rawHost = Array.isArray(forwardedHost)
+        ? forwardedHost[0]
+        : forwardedHost || req.headers.host;
+      if (!rawHost || typeof rawHost !== 'string') return false;
+      const expectedHost = rawHost.split(',')[0].trim().toLowerCase();
+      return originHost === expectedHost;
+    } catch {
+      return false;
+    }
+  };
+
+  const setSessionCookie = (req: express.Request, res: express.Response, token: string): void => {
+    const attrs = [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'Path=/',
+      `Max-Age=${SESSION_TTL_SECONDS}`,
+      'HttpOnly',
+      ...(isHttpsRequest(req) ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+    ];
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  };
+
+  const clearSessionCookie = (req: express.Request, res: express.Response): void => {
+    const attrs = [
+      `${SESSION_COOKIE_NAME}=`,
+      'Path=/',
+      'Max-Age=0',
+      'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+      'HttpOnly',
+      ...(isHttpsRequest(req) ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+    ];
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  };
+
+  wss.on('connection', (ws: HeartbeatSocket, request: http.IncomingMessage) => {
     ws.isAlive = true;
     ws.authenticated = false;
 
-    ws.authTimer = setTimeout(() => {
-      ws.authTimer = null;
-      if (!ws.authenticated) {
-        ws.send(JSON.stringify({ type: 'auth:error', error: 'Authentication timeout' }));
-        ws.close(4001, 'Unauthorized');
+    const cookieToken = extractCookieValue(request.headers.cookie, SESSION_COOKIE_NAME);
+    const cookieOriginValid = !request.headers.origin || isSameOriginRequest(request);
+    if (cookieToken && cookieOriginValid && persistedConfig) {
+      const session = verifySessionToken(cookieToken);
+      if (session && session.username === persistedConfig.auth.username) {
+        const wasIdle = !hasAuthenticatedClients(ws);
+        ws.authenticated = true;
+        ws.send(JSON.stringify({ type: 'auth:ok', username: session.username } satisfies WsServerMessage));
+        ws.send(JSON.stringify({ type: 'state:init', payload: engine.getState() } satisfies WsServerMessage));
+        if (wasIdle && engine.isConfigured() && engine.getState().status !== 'paused') {
+          void telemetryScheduler.resume(true);
+        }
       }
-    }, 5_000);
+    }
+
+    if (!ws.authenticated) {
+      ws.authTimer = setTimeout(() => {
+        ws.authTimer = null;
+        if (!ws.authenticated) {
+          ws.send(JSON.stringify({ type: 'auth:error', error: 'Authentication timeout' }));
+          ws.close(4001, 'Unauthorized');
+        }
+      }, 5_000);
+    }
 
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -361,15 +431,26 @@ async function bootstrap() {
     }
   });
 
-  const getAuthenticatedUser = (req: express.Request): string | null => {
+  const getAuthContext = (
+    req: express.Request
+  ): { username: string; viaCookie: boolean } | null => {
     if (!persistedConfig) return null;
-    const token = extractBearerToken(req.headers.authorization);
-    if (!token) return null;
-    const session = verifySessionToken(token);
+    const bearerToken = extractBearerToken(req.headers.authorization);
+    if (bearerToken) {
+      const session = verifySessionToken(bearerToken);
+      if (session && session.username === persistedConfig.auth.username) {
+        return { username: session.username, viaCookie: false };
+      }
+      return null;
+    }
+
+    const cookieToken = extractCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (!cookieToken) return null;
+    const session = verifySessionToken(cookieToken);
     if (!session || session.username !== persistedConfig.auth.username) {
       return null;
     }
-    return session.username;
+    return { username: session.username, viaCookie: true };
   };
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -377,12 +458,19 @@ async function bootstrap() {
       res.status(409).json({ error: 'Initial setup required' });
       return;
     }
-    const username = getAuthenticatedUser(req);
-    if (!username) {
+    const auth = getAuthContext(req);
+    if (!auth) {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    res.locals.authUser = username;
+    if (auth.viaCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      const hasCustomHeader = req.headers['x-requested-with'] === 'VelocityManager';
+      if (!hasCustomHeader && !isSameOriginRequest(req)) {
+        res.status(403).json({ error: 'Cross-site request validation failed' });
+        return;
+      }
+    }
+    res.locals.authUser = auth.username;
     next();
   };
 
@@ -393,11 +481,11 @@ async function bootstrap() {
 
   app.get('/api/auth/status', (req, res) => {
     const configured = Boolean(persistedConfig);
-    const username = configured ? getAuthenticatedUser(req) : null;
+    const auth = configured ? getAuthContext(req) : null;
     const payload: AuthStatusResponse = {
       configured,
-      authenticated: Boolean(username),
-      username,
+      authenticated: Boolean(auth),
+      username: auth ? auth.username : null,
     };
     res.json(payload);
   });
@@ -481,6 +569,7 @@ async function bootstrap() {
       runBackgroundUpdateChecks();
 
       const token = issueSessionToken(username);
+      setSessionCookie(req, res, token);
       res.status(201).json({
         ok: true,
         token,
@@ -524,6 +613,7 @@ async function bootstrap() {
     }
 
     const token = issueSessionToken(persistedConfig.auth.username);
+    setSessionCookie(req, res, token);
     res.json({
       ok: true,
       token,
@@ -531,7 +621,8 @@ async function bootstrap() {
     });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 

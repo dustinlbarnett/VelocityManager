@@ -32,9 +32,10 @@ type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'toml'
 export default function App() {
   const { theme, toggleTheme } = useTheme();
 
-  // Keep Bearer session token strictly in React memory (never persisted to web storage)
+  // Session persists via server-set HttpOnly cookie; optional Bearer token kept in memory
   const [authChecking, setAuthChecking] = useState(true);
   const [isConfigured, setIsConfigured] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUsername, setAuthUsername] = useState<string | null>(null);
   const [authCheckError, setAuthCheckError] = useState<string | null>(null);
@@ -42,13 +43,21 @@ export default function App() {
   const checkAuthStatus = useCallback(async () => {
     setAuthCheckError(null);
     try {
-      const res = await fetch('/api/auth/status');
+      const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
       if (!res.ok) {
         throw new Error(`Status check failed (${res.status})`);
       }
       const data = (await res.json()) as AuthStatusResponse;
       setIsConfigured(data.configured);
       if (!data.configured) {
+        setIsAuthenticated(false);
+        setAuthToken(null);
+        setAuthUsername(null);
+      } else if (data.authenticated) {
+        setIsAuthenticated(true);
+        setAuthUsername(data.username);
+      } else {
+        setIsAuthenticated(false);
         setAuthToken(null);
         setAuthUsername(null);
       }
@@ -64,14 +73,20 @@ export default function App() {
   }, [checkAuthStatus]);
 
   const handleUnauthorized = useCallback(() => {
+    setIsAuthenticated(false);
     setAuthToken(null);
     setAuthUsername(null);
   }, []);
 
   const handleLogout = useCallback(async () => {
+    setIsAuthenticated(false);
     setAuthToken(null);
     setAuthUsername(null);
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'VelocityManager' },
+    }).catch(() => undefined);
   }, []);
 
   const {
@@ -107,6 +122,7 @@ export default function App() {
     saveVelocityToml,
     restoreVelocityToml,
   } = useVelocitySocket({
+    enabled: isConfigured && isAuthenticated,
     token: isConfigured ? authToken : null,
     onUnauthorized: handleUnauthorized,
   });
@@ -155,6 +171,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onSetupComplete={({ token, username, state: initialState }) => {
           setIsConfigured(true);
+          setIsAuthenticated(true);
           setAuthUsername(username);
           setAuthToken(token);
           seedState(initialState);
@@ -163,12 +180,13 @@ export default function App() {
     );
   }
 
-  if (!authToken) {
+  if (!isAuthenticated) {
     return (
       <LoginScreen
         theme={theme}
         onToggleTheme={toggleTheme}
         onLoginSuccess={({ token, username }) => {
+          setIsAuthenticated(true);
           setAuthUsername(username);
           setAuthToken(token);
         }}

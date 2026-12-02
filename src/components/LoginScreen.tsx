@@ -22,7 +22,11 @@ export function LoginScreen({ theme, onToggleTheme, onLoginSuccess }: LoginScree
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'VelocityManager',
+        },
         body: JSON.stringify({
           username: username.trim(),
           password,
