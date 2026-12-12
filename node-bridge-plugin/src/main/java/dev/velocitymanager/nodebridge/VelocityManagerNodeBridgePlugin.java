@@ -140,8 +140,8 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
                     JsonObject auth = new JsonObject();
                     auth.addProperty("type", "node:auth");
                     auth.addProperty("token", nodeToken);
-                    auth.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getMinecraftVersion());
-                    auth.addProperty("pluginVersion", getPluginMeta().getVersion());
+                    auth.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getVersion());
+                    auth.addProperty("pluginVersion", getDescription().getVersion());
                     sendJson(auth);
                 });
         } catch (Exception ex) {
@@ -209,8 +209,8 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
         if (!authenticated.get() || shuttingDown.get()) return;
         try {
             JsonObject payload = new JsonObject();
-            payload.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getMinecraftVersion());
-            payload.addProperty("pluginVersion", getPluginMeta().getVersion());
+            payload.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getVersion());
+            payload.addProperty("pluginVersion", getDescription().getVersion());
             payload.addProperty("onlinePlayers", Bukkit.getOnlinePlayers().size());
             payload.addProperty("maxPlayers", Bukkit.getMaxPlayers());
 

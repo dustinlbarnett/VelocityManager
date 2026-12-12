@@ -11,6 +11,6 @@ server.js
 !.env.example
 *.log
 .DS_Store
-DOCKER.md
-README.md
-compose.yaml
+/DOCKER.md
+/README.md
+/compose.yaml

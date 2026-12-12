@@ -919,15 +919,17 @@ async function bootstrap() {
       const token = persistedConfig?.bridge?.token || '';
       const bridgeUrl = resolveBridgeUrl(req);
       const [pomXml, readmeMd, javaSource] = await Promise.all([
-        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8'),
-        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8'),
-        fs.readFile(
-          path.join(
-            BRIDGE_PLUGIN_SRC_DIR,
-            'src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java'
-          ),
-          'utf8'
-        ),
+        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8').catch(() => null),
+        fs.readFile(path.join(BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8').catch(() => ''),
+        fs
+          .readFile(
+            path.join(
+              BRIDGE_PLUGIN_SRC_DIR,
+              'src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java'
+            ),
+            'utf8'
+          )
+          .catch(() => null),
       ]);
 
       const configProps = [
@@ -939,14 +941,23 @@ async function bootstrap() {
       ].join('\n');
 
       const entries: Array<{ name: string; content: string | Buffer }> = [
-        { name: 'velocitymanager-bridge/pom.xml', content: pomXml },
-        { name: 'velocitymanager-bridge/README.md', content: readmeMd },
-        {
-          name: 'velocitymanager-bridge/src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java',
-          content: javaSource,
-        },
+        ...(pomXml ? [{ name: 'velocitymanager-bridge/pom.xml', content: pomXml }] : []),
+        ...(readmeMd ? [{ name: 'velocitymanager-bridge/README.md', content: readmeMd }] : []),
+        ...(javaSource
+          ? [
+              {
+                name: 'velocitymanager-bridge/src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java',
+                content: javaSource,
+              },
+            ]
+          : []),
         { name: 'velocitymanager-bridge/config.properties', content: configProps },
       ];
+
+      if (!pomXml && !hasPrebuiltJar) {
+        res.status(500).json({ error: 'Bridge plugin source files are missing on the server' });
+        return;
+      }
 
       if (hasPrebuiltJar) {
         const jarBuf = await fs.readFile(PREBUILT_BRIDGE_JAR_PATH);
@@ -1380,16 +1391,20 @@ async function bootstrap() {
       const safeUrl = nodeBridgeUrl.replace(/"/g, '');
       const safeToken = backend.bridgeToken.replace(/"/g, '');
       const [pomXml, readmeMd, pluginYml, javaSource] = await Promise.all([
-        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8'),
-        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8'),
-        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'src/main/resources/plugin.yml'), 'utf8'),
-        fs.readFile(
-          path.join(
-            NODE_BRIDGE_PLUGIN_SRC_DIR,
-            'src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java'
-          ),
-          'utf8'
-        ),
+        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8').catch(() => null),
+        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8').catch(() => ''),
+        fs
+          .readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'src/main/resources/plugin.yml'), 'utf8')
+          .catch(() => null),
+        fs
+          .readFile(
+            path.join(
+              NODE_BRIDGE_PLUGIN_SRC_DIR,
+              'src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java'
+            ),
+            'utf8'
+          )
+          .catch(() => null),
       ]);
 
       const configYml = [
@@ -1401,16 +1416,29 @@ async function bootstrap() {
       ].join('\n');
 
       const entries: Array<{ name: string; content: string | Buffer }> = [
-        { name: 'velocitymanager-node-bridge/pom.xml', content: pomXml },
-        { name: 'velocitymanager-node-bridge/README.md', content: readmeMd },
-        { name: 'velocitymanager-node-bridge/src/main/resources/plugin.yml', content: pluginYml },
-        { name: 'velocitymanager-node-bridge/src/main/resources/config.yml', content: configYml },
-        {
-          name: 'velocitymanager-node-bridge/src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java',
-          content: javaSource,
-        },
+        ...(pomXml ? [{ name: 'velocitymanager-node-bridge/pom.xml', content: pomXml }] : []),
+        ...(readmeMd ? [{ name: 'velocitymanager-node-bridge/README.md', content: readmeMd }] : []),
+        ...(pluginYml
+          ? [{ name: 'velocitymanager-node-bridge/src/main/resources/plugin.yml', content: pluginYml }]
+          : []),
+        ...(pomXml
+          ? [{ name: 'velocitymanager-node-bridge/src/main/resources/config.yml', content: configYml }]
+          : []),
+        ...(javaSource
+          ? [
+              {
+                name: 'velocitymanager-node-bridge/src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java',
+                content: javaSource,
+              },
+            ]
+          : []),
         { name: 'velocitymanager-node-bridge/config.yml', content: configYml },
       ];
+
+      if (!pomXml && !hasPrebuiltNodeJar) {
+        res.status(500).json({ error: 'Node bridge plugin source files are missing on the server' });
+        return;
+      }
 
       if (hasPrebuiltNodeJar) {
         const jarBuf = await fs.readFile(PREBUILT_NODE_BRIDGE_JAR_PATH);
