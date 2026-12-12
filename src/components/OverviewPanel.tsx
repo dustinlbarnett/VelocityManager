@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { LatencyHistoryQueryResponse, VelocityDashboardState } from '../types/velocity';
 import { LatencyChart } from './LatencyChart';
+import { TruncatedText } from './TruncatedText';
 
 interface OverviewPanelProps {
   state: VelocityDashboardState;
@@ -74,6 +75,7 @@ export function OverviewPanel({
     velocityUpdate,
     lastProbeError,
     bridge,
+    latestNodeBridgeVersion,
     telemetryStorage,
   } = state;
 
@@ -139,7 +141,13 @@ export function OverviewPanel({
   ]);
 
   const outdatedPlugins = plugins.filter((p) => p.updateAvailable);
-  const hasAnyOutdated = velocityUpdate.outdated || outdatedPlugins.length > 0;
+  const connectedNodeBridgeBackends = backends.filter((b) => b.nodeBridge?.connected);
+  const outdatedNodeBridges = connectedNodeBridgeBackends.filter((b) => b.nodeBridge?.updateAvailable);
+  const hasAnyOutdated =
+    velocityUpdate.outdated ||
+    outdatedPlugins.length > 0 ||
+    bridge.updateAvailable ||
+    outdatedNodeBridges.length > 0;
 
   const handleCopyUrl = async () => {
     setCopyError(null);
@@ -563,7 +571,7 @@ export function OverviewPanel({
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-                <th className="py-3 px-5 font-medium">Server</th>
+                <th className="py-3 px-5 font-medium w-[260px] min-w-[260px] max-w-[260px]">Server</th>
                 <th className="py-3 px-3 font-medium">Type</th>
                 <th className="py-3 px-3 font-medium">Endpoint</th>
                 <th className="py-3 px-3 font-medium">Status</th>
@@ -576,15 +584,19 @@ export function OverviewPanel({
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
               {/* Velocity Proxy Row */}
               <tr className="bg-emerald-50/20 dark:bg-emerald-950/10 hover:bg-emerald-50/45 dark:hover:bg-emerald-950/20 transition-colors">
-                <td className="py-3.5 px-5">
-                  <div className="font-medium text-slate-900 dark:text-slate-100">
-                    {config.name}
-                  </div>
-                  <div className="text-xs text-slate-500 truncate max-w-[240px]">
-                    {lastProbeError
-                      ? lastProbeError
-                      : config.motd || config.version || 'Velocity Reverse Proxy'}
-                  </div>
+                <td className="py-3.5 px-5 w-[260px] min-w-[260px] max-w-[260px]">
+                  <TruncatedText
+                    text={config.name}
+                    className="font-medium text-slate-900 dark:text-slate-100"
+                  />
+                  <TruncatedText
+                    text={
+                      lastProbeError
+                        ? lastProbeError
+                        : config.motd || config.version || 'Velocity Reverse Proxy'
+                    }
+                    className="text-xs text-slate-500"
+                  />
                 </td>
                 <td className="py-3.5 px-3">
                   <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
@@ -605,7 +617,7 @@ export function OverviewPanel({
                   )}
                 </td>
                 <td className="py-3.5 px-3">
-                  <span
+                  <div
                     className={`text-xs font-medium ${
                       bridge.connected
                         ? 'text-emerald-600 dark:text-emerald-400'
@@ -613,7 +625,21 @@ export function OverviewPanel({
                     }`}
                   >
                     {bridge.connected ? 'Bridge Online' : 'Not Connected'}
-                  </span>
+                  </div>
+                  {bridge.connected && bridge.updateAvailable ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('config')}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                      <span>Update v{bridge.latestPluginVersion}</span>
+                    </button>
+                  ) : bridge.connected && bridge.pluginVersion ? (
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5 whitespace-nowrap">
+                      v{bridge.pluginVersion} · Current
+                    </div>
+                  ) : null}
                 </td>
                 <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                   {metrics.onlinePlayers} / {metrics.maxPlayers}
@@ -639,11 +665,15 @@ export function OverviewPanel({
               {/* Added Minecraft Servers */}
               {backends.map((node) => (
                 <tr key={node.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/25 transition-colors">
-                  <td className="py-3.5 px-5">
-                    <div className="font-medium text-slate-900 dark:text-slate-100">{node.name}</div>
-                    <div className="text-xs text-slate-500 truncate max-w-[240px]">
-                      {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
-                    </div>
+                  <td className="py-3.5 px-5 w-[260px] min-w-[260px] max-w-[260px]">
+                    <TruncatedText
+                      text={node.name}
+                      className="font-medium text-slate-900 dark:text-slate-100"
+                    />
+                    <TruncatedText
+                      text={node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                      className="text-xs text-slate-500"
+                    />
                   </td>
                   <td className="py-3.5 px-3">
                     <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -667,7 +697,7 @@ export function OverviewPanel({
                     </span>
                   </td>
                   <td className="py-3.5 px-3">
-                    <span
+                    <div
                       className={`text-xs font-medium ${
                         node.nodeBridge?.connected
                           ? 'text-emerald-600 dark:text-emerald-400'
@@ -675,7 +705,21 @@ export function OverviewPanel({
                       }`}
                     >
                       {node.nodeBridge?.connected ? 'Streaming Live' : 'Not Connected'}
-                    </span>
+                    </div>
+                    {node.nodeBridge?.connected && node.nodeBridge.updateAvailable ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('nodes')}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
+                      >
+                        <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                        <span>Update v{node.nodeBridge.latestPluginVersion}</span>
+                      </button>
+                    ) : node.nodeBridge?.connected && node.nodeBridge.pluginVersion ? (
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5 whitespace-nowrap">
+                        v{node.nodeBridge.pluginVersion} · Current
+                      </div>
+                    ) : null}
                   </td>
                   <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                     {node.onlinePlayers} / {node.maxPlayers}
@@ -914,6 +958,8 @@ export function OverviewPanel({
                   : outdatedPlugins.length > 0
                   ? `${outdatedPlugins.length} Hangar plugin${outdatedPlugins.length === 1 ? '' : 's'} out of date`
                   : `All ${plugins.length} Hangar plugins up to date`}
+                {(bridge.updateAvailable || outdatedNodeBridges.length > 0) &&
+                  ` · Bridge update available`}
               </p>
             </div>
           </div>
@@ -1000,6 +1046,56 @@ export function OverviewPanel({
                       </span>
                     </div>
                   )}
+                <div className="py-2 flex items-center justify-between gap-3">
+                  <span className="text-slate-600 dark:text-slate-400">VelocityManagerBridge</span>
+                  {!bridge.connected ? (
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      Not connected (v{bridge.latestPluginVersion})
+                    </span>
+                  ) : bridge.updateAvailable ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('config')}
+                      className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        v{bridge.pluginVersion ?? '?'} → v{bridge.latestPluginVersion} · Update
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>v{bridge.pluginVersion ?? bridge.latestPluginVersion} · Up to date</span>
+                    </span>
+                  )}
+                </div>
+                <div className="py-2 flex items-center justify-between gap-3">
+                  <span className="text-slate-600 dark:text-slate-400">Minecraft Node Bridges</span>
+                  {connectedNodeBridgeBackends.length === 0 ? (
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      No nodes connected (v{latestNodeBridgeVersion})
+                    </span>
+                  ) : outdatedNodeBridges.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('nodes')}
+                      className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {outdatedNodeBridges.length}/{connectedNodeBridgeBackends.length} outdated (v{latestNodeBridgeVersion})
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        All {connectedNodeBridgeBackends.length} current (v{latestNodeBridgeVersion})
+                      </span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 

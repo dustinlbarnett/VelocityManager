@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   Copy,
@@ -30,14 +31,17 @@ import type {
   SqliteStorageStats,
 } from '../types/velocity';
 import { parseConfigBackupFile } from '../utils/backupParser';
+import { formatVersionDisplay, isBetaVersion } from '../utils/appVersion';
 
 interface ProxyConfigPanelProps {
+  appVersion: string;
   config: ProxyConfig;
   status: ProxyStatus;
   bridge: BridgeStatus;
   backends: BackendServer[];
   nodeBridgeUrl: string;
   hasPrebuiltNodeJar: boolean;
+  latestNodeBridgeVersion: string;
   telemetryStorage: {
     sqliteEnabled: boolean;
     retentionHours: number;
@@ -84,12 +88,14 @@ function formatBytes(bytes: number): string {
 }
 
 export function ProxyConfigPanel({
+  appVersion,
   config,
   status,
   bridge,
   backends,
   nodeBridgeUrl,
   hasPrebuiltNodeJar,
+  latestNodeBridgeVersion,
   telemetryStorage,
   onUpdateConfig,
   onProbeNow,
@@ -436,7 +442,9 @@ export function ProxyConfigPanel({
     }
   };
 
-  const connectedNodeBridges = backends.filter((b) => b.nodeBridge?.connected).length;
+  const connectedNodeServers = backends.filter((b) => b.nodeBridge?.connected);
+  const connectedNodeBridges = connectedNodeServers.length;
+  const outdatedNodeBridges = connectedNodeServers.filter((b) => b.nodeBridge?.updateAvailable);
 
   const handleDownloadNodeJar = async () => {
     if (backends.length === 0) return;
@@ -573,10 +581,29 @@ export function ProxyConfigPanel({
                 {bridge.connected ? 'Bridge Connected' : 'Awaiting Bridge Connection'}
               </span>
             </div>
-            {bridge.connected && (
+            {bridge.connected ? (
+              <div className="space-y-0.5 mt-0.5">
+                <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                  {bridge.proxyVersion || 'Velocity'} · {bridge.remoteServerCount} servers ·{' '}
+                  {bridge.remotePlugins.length} plugins
+                </div>
+                {bridge.updateAvailable ? (
+                  <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                    <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                    <span>
+                      Plugin v{bridge.pluginVersion ?? 'unknown'} → v{bridge.latestPluginVersion} available
+                    </span>
+                  </div>
+                ) : bridge.pluginVersion ? (
+                  <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>Plugin v{bridge.pluginVersion} · Up to date</span>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
               <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                {bridge.proxyVersion || 'Velocity'} · {bridge.remoteServerCount} servers ·{' '}
-                {bridge.remotePlugins.length} plugins
+                Bundled plugin: v{bridge.latestPluginVersion}
               </div>
             )}
           </div>
@@ -698,6 +725,19 @@ export function ProxyConfigPanel({
                 {rotatingToken ? 'Rotating...' : 'Confirm Rotate'}
               </button>
             </div>
+          </div>
+        )}
+
+        {bridge.connected && bridge.updateAvailable && (
+          <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <ArrowUpCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              A newer <span className="font-mono">VelocityManagerBridge</span> release is bundled (
+              <span className="font-mono tabular-nums">
+                v{bridge.pluginVersion ?? 'unknown'} → v{bridge.latestPluginVersion}
+              </span>
+              ). Download the updated {bridge.hasPrebuiltJar ? 'plugin JAR or Bridge Kit' : 'Bridge Kit'} below and restart Velocity to apply it.
+            </span>
           </div>
         )}
 
@@ -855,6 +895,25 @@ export function ProxyConfigPanel({
             <div className="text-[11px] text-slate-500 mt-0.5">
               Per-server tokens managed in Servers
             </div>
+            {connectedNodeBridges > 0 ? (
+              outdatedNodeBridges.length > 0 ? (
+                <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 font-mono tabular-nums mt-0.5">
+                  <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                  <span>
+                    {outdatedNodeBridges.length} {outdatedNodeBridges.length === 1 ? 'node' : 'nodes'} outdated (latest v{latestNodeBridgeVersion})
+                  </span>
+                </div>
+              ) : (
+                <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>All connected nodes v{latestNodeBridgeVersion} · Up to date</span>
+                </div>
+              )
+            ) : (
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                Bundled plugin: v{latestNodeBridgeVersion}
+              </div>
+            )}
           </div>
         </div>
 
@@ -926,22 +985,39 @@ export function ProxyConfigPanel({
               </button>
             )}
 
-            {backends.slice(0, 4).map((node) => (
-              <button
-                key={node.id}
-                type="button"
-                onClick={() => onOpenNodeSetupInServers(node.id)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    node.nodeBridge?.connected ? 'bg-emerald-500' : 'bg-amber-500'
+            {backends.slice(0, 4).map((node) => {
+              const nodeOutdated = Boolean(node.nodeBridge?.connected && node.nodeBridge.updateAvailable);
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => onOpenNodeSetupInServers(node.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                    nodeOutdated
+                      ? 'bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 border-amber-300 dark:border-amber-800/70 text-amber-800 dark:text-amber-200'
+                      : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                   }`}
-                />
-                <span className="font-mono">{node.name}</span>
-                <span>Setup</span>
-              </button>
-            ))}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      nodeOutdated
+                        ? 'bg-amber-500'
+                        : node.nodeBridge?.connected
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    }`}
+                  />
+                  <span className="font-mono">{node.name}</span>
+                  {nodeOutdated ? (
+                    <span className="font-mono tabular-nums text-[11px] text-amber-700 dark:text-amber-300">
+                      v{node.nodeBridge?.pluginVersion ?? '?'} → v{node.nodeBridge?.latestPluginVersion}
+                    </span>
+                  ) : (
+                    <span>Setup</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           <span className="text-[11px] text-slate-500">
@@ -1343,6 +1419,48 @@ export function ProxyConfigPanel({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Application & Bundled Version Info */}
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 shadow-xs dark:shadow-none">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                About VelocityManager
+              </h2>
+              {isBetaVersion(appVersion) && (
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                  Beta
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Current release build and bundled companion bridge plugin versions.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6 text-xs">
+            <div>
+              <div className="text-[11px] text-slate-500">Dashboard &amp; API</div>
+              <div className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                {formatVersionDisplay(appVersion)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Velocity Bridge</div>
+              <div className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                {formatVersionDisplay(bridge.latestPluginVersion)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Minecraft Node Bridge</div>
+              <div className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                {formatVersionDisplay(latestNodeBridgeVersion)}
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

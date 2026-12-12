@@ -6,7 +6,7 @@
 
     <groupId>dev.velocitymanager</groupId>
     <artifactId>velocitymanager-bridge</artifactId>
-    <version>1.1.0</version>
+    <version>0.1.0-beta</version>
     <packaging>jar</packaging>
     <name>VelocityManagerBridge</name>
     <description>Authenticated management bridge plugin for VelocityManager</description>

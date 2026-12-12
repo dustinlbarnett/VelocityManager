@@ -27,6 +27,7 @@ import { ProxyConfigPanel } from './components/ProxyConfigPanel';
 import { TerminalPanel } from './components/TerminalPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { LoginScreen } from './components/LoginScreen';
+import { APP_VERSION, formatVersionDisplay, isBetaVersion } from './utils/appVersion';
 
 type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
 type PluginsSubTab = 'velocity' | 'servers';
@@ -41,6 +42,7 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUsername, setAuthUsername] = useState<string | null>(null);
   const [authCheckError, setAuthCheckError] = useState<string | null>(null);
+  const [serverAppVersion, setServerAppVersion] = useState<string>(APP_VERSION);
 
   const checkAuthStatus = useCallback(async () => {
     setAuthCheckError(null);
@@ -50,6 +52,9 @@ export default function App() {
         throw new Error(`Status check failed (${res.status})`);
       }
       const data = (await res.json()) as AuthStatusResponse;
+      if (data.appVersion) {
+        setServerAppVersion(data.appVersion);
+      }
       setIsConfigured(data.configured);
       if (!data.configured) {
         setIsAuthenticated(false);
@@ -184,10 +189,13 @@ export default function App() {
     );
   }
 
+  const resolvedAppVersion = state?.appVersion || serverAppVersion || APP_VERSION;
+
   if (!isConfigured) {
     return (
       <SetupWizard
         theme={theme}
+        appVersion={resolvedAppVersion}
         onToggleTheme={toggleTheme}
         onSetupComplete={({ token, username, state: initialState }) => {
           setIsConfigured(true);
@@ -204,6 +212,7 @@ export default function App() {
     return (
       <LoginScreen
         theme={theme}
+        appVersion={resolvedAppVersion}
         onToggleTheme={toggleTheme}
         onLoginSuccess={({ token, username }) => {
           setIsAuthenticated(true);
@@ -295,10 +304,17 @@ export default function App() {
         }`}
       >
         <div>
-          <div className="h-16 px-6 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
-            <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-              VelocityManager
-            </span>
+          <div className="h-16 px-6 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+                VelocityManager
+              </span>
+              {isBetaVersion(resolvedAppVersion) && (
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
+                  Beta
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -438,6 +454,10 @@ export default function App() {
               Sign Out
             </button>
           </div>
+          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/70 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span>Version</span>
+            <span>{formatVersionDisplay(resolvedAppVersion)}</span>
+          </div>
         </div>
       </aside>
 
@@ -557,6 +577,7 @@ export default function App() {
               backends={state.backends}
               nodeBridgeUrl={state.nodeBridgeUrl}
               hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
+              latestNodeBridgeVersion={state.latestNodeBridgeVersion}
               initialPairingNodeId={pairingNodeId}
               velocityConfigOpen={velocityConfigOpen}
               serverConfigNodeId={serverConfigNodeId}
@@ -631,12 +652,14 @@ export default function App() {
             />
           ) : (
             <ProxyConfigPanel
+              appVersion={resolvedAppVersion}
               config={state.config}
               status={state.status}
               bridge={state.bridge}
               backends={state.backends}
               nodeBridgeUrl={state.nodeBridgeUrl}
               hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
+              latestNodeBridgeVersion={state.latestNodeBridgeVersion}
               telemetryStorage={state.telemetryStorage}
               onUpdateConfig={updateProxyConfig}
               onProbeNow={probeNow}

@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { AlertTriangle, Eye, EyeOff, Lock, Moon, Sun } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme';
+import { formatVersionDisplay, isBetaVersion } from '../utils/appVersion';
 
 interface LoginScreenProps {
   theme: ThemeMode;
+  appVersion?: string;
   onToggleTheme: () => void;
   onLoginSuccess: (result: { token: string; username: string }) => void;
 }
 
-export function LoginScreen({ theme, onToggleTheme, onLoginSuccess }: LoginScreenProps) {
+export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }: LoginScreenProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -47,9 +49,16 @@ export function LoginScreen({ theme, onToggleTheme, onLoginSuccess }: LoginScree
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="h-16 px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-[#0A0E17]/95 flex items-center justify-between gap-8 shrink-0">
-        <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-          VelocityManager
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            VelocityManager
+          </span>
+          {isBetaVersion(appVersion) && (
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
+              Beta
+            </span>
+          )}
+        </div>
 
         <button
           type="button"
@@ -144,6 +153,10 @@ export function LoginScreen({ theme, onToggleTheme, onLoginSuccess }: LoginScree
           </button>
         </form>
       </main>
+
+      <footer className="py-4 px-6 text-center text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        VelocityManager · {formatVersionDisplay(appVersion)}
+      </footer>
     </div>
   );
 }

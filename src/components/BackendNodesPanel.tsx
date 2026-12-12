@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Eye,
@@ -31,6 +33,7 @@ import type {
 } from '../types/velocity';
 import { VelocityTomlPanel } from './VelocityTomlPanel';
 import { ServerConfigPanel } from './ServerConfigPanel';
+import { TruncatedText } from './TruncatedText';
 
 interface BackendNodesPanelProps {
   proxyConfig: ProxyConfig;
@@ -41,6 +44,7 @@ interface BackendNodesPanelProps {
   backends: BackendServer[];
   nodeBridgeUrl: string;
   hasPrebuiltNodeJar: boolean;
+  latestNodeBridgeVersion: string;
   initialPairingNodeId?: string | null;
   velocityConfigOpen: boolean;
   serverConfigNodeId: string | null;
@@ -93,6 +97,7 @@ export function BackendNodesPanel({
   backends,
   nodeBridgeUrl,
   hasPrebuiltNodeJar,
+  latestNodeBridgeVersion,
   initialPairingNodeId,
   velocityConfigOpen,
   serverConfigNodeId,
@@ -483,7 +488,7 @@ export function BackendNodesPanel({
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-                <th className="py-3 px-5 font-medium">Server</th>
+                <th className="py-3 px-5 font-medium w-[250px] min-w-[250px] max-w-[250px]">Server</th>
                 <th className="py-3 px-3 font-medium">Type</th>
                 <th className="py-3 px-3 font-medium">Endpoint</th>
                 <th className="py-3 px-3 font-medium">Status</th>
@@ -496,15 +501,19 @@ export function BackendNodesPanel({
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
               {/* Primary Velocity Proxy Row */}
               <tr className="bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 transition-colors">
-                <td className="py-3.5 px-5">
-                  <div className="font-medium text-slate-900 dark:text-slate-100">
-                    {proxyConfig.name}
-                  </div>
-                  <div className="text-xs text-slate-500 truncate max-w-[220px]">
-                    {proxyLastProbeError
-                      ? proxyLastProbeError
-                      : proxyConfig.motd || proxyConfig.version || 'Velocity Reverse Proxy'}
-                  </div>
+                <td className="py-3.5 px-5 w-[250px] min-w-[250px] max-w-[250px]">
+                  <TruncatedText
+                    text={proxyConfig.name}
+                    className="font-medium text-slate-900 dark:text-slate-100"
+                  />
+                  <TruncatedText
+                    text={
+                      proxyLastProbeError
+                        ? proxyLastProbeError
+                        : proxyConfig.motd || proxyConfig.version || 'Velocity Reverse Proxy'
+                    }
+                    className="text-xs text-slate-500"
+                  />
                 </td>
                 <td className="py-3.5 px-3">
                   <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
@@ -534,6 +543,23 @@ export function BackendNodesPanel({
                       {bridge.proxyVersion}
                     </div>
                   )}
+                  {bridge.connected && bridge.updateAvailable ? (
+                    <button
+                      type="button"
+                      onClick={onNavigateToBridge}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                      <span>
+                        Plugin v{bridge.pluginVersion ?? '?'} → v{bridge.latestPluginVersion}
+                      </span>
+                    </button>
+                  ) : bridge.connected && bridge.pluginVersion ? (
+                    <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5 whitespace-nowrap">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>Plugin v{bridge.pluginVersion} · Up to date</span>
+                    </div>
+                  ) : null}
                 </td>
                 <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                   {proxyMetrics.onlinePlayers} / {proxyMetrics.maxPlayers}
@@ -589,13 +615,15 @@ export function BackendNodesPanel({
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/25'
                     }`}
                   >
-                    <td className="py-3.5 px-5">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">
-                        {node.name}
-                      </div>
-                      <div className="text-xs text-slate-500 truncate max-w-[220px]">
-                        {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
-                      </div>
+                    <td className="py-3.5 px-5 w-[250px] min-w-[250px] max-w-[250px]">
+                      <TruncatedText
+                        text={node.name}
+                        className="font-medium text-slate-900 dark:text-slate-100"
+                      />
+                      <TruncatedText
+                        text={node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                        className="text-xs text-slate-500"
+                      />
                     </td>
                     <td className="py-3.5 px-3">
                       <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -637,6 +665,23 @@ export function BackendNodesPanel({
                           {node.nodeBridge.serverSoftware}
                         </div>
                       )}
+                      {nodeBridgeConnected && node.nodeBridge?.updateAvailable ? (
+                        <button
+                          type="button"
+                          onClick={() => openPairingFor(node.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                          <span>
+                            v{node.nodeBridge.pluginVersion ?? '?'} → v{node.nodeBridge.latestPluginVersion}
+                          </span>
+                        </button>
+                      ) : nodeBridgeConnected && node.nodeBridge?.pluginVersion ? (
+                        <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>v{node.nodeBridge.pluginVersion} · Up to date</span>
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
                       {node.onlinePlayers} / {node.maxPlayers}
@@ -757,6 +802,25 @@ export function BackendNodesPanel({
                     {pairingNode.nodeBridge.serverSoftware}
                   </div>
                 )}
+                {pairingNode.nodeBridge?.connected ? (
+                  pairingNode.nodeBridge.updateAvailable ? (
+                    <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 font-mono tabular-nums mt-0.5">
+                      <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                      <span>
+                        Plugin v{pairingNode.nodeBridge.pluginVersion ?? '?'} → v{pairingNode.nodeBridge.latestPluginVersion} available
+                      </span>
+                    </div>
+                  ) : pairingNode.nodeBridge.pluginVersion ? (
+                    <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>Plugin v{pairingNode.nodeBridge.pluginVersion} · Up to date</span>
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                    Bundled plugin: v{latestNodeBridgeVersion}
+                  </div>
+                )}
               </div>
 
               <button
@@ -769,6 +833,20 @@ export function BackendNodesPanel({
               </button>
             </div>
           </div>
+
+          {pairingNode.nodeBridge?.connected && pairingNode.nodeBridge.updateAvailable && (
+            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <ArrowUpCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                An updated <span className="font-mono">VelocityManagerNodeBridge</span> release is available (
+                <span className="font-mono tabular-nums">
+                  v{pairingNode.nodeBridge.pluginVersion ?? '?'} → v{pairingNode.nodeBridge.latestPluginVersion}
+                </span>
+                ). Download the updated Node Bridge Kit {hasPrebuiltNodeJar ? 'or Plugin JAR ' : ''}below and restart{' '}
+                <span className="font-mono">{pairingNode.name}</span> to update.
+              </span>
+            </div>
+          )}
 
           {pairingFeedback && (
             <div

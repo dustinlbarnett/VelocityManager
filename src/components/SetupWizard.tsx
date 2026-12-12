@@ -20,9 +20,11 @@ import type {
 } from '../types/velocity';
 import type { ThemeMode } from '../hooks/useTheme';
 import { parseConfigBackupFile } from '../utils/backupParser';
+import { formatVersionDisplay, isBetaVersion } from '../utils/appVersion';
 
 interface SetupWizardProps {
   theme: ThemeMode;
+  appVersion?: string;
   onToggleTheme: () => void;
   onSetupComplete: (result: {
     token: string;
@@ -31,7 +33,7 @@ interface SetupWizardProps {
   }) => void;
 }
 
-export function SetupWizard({ theme, onToggleTheme, onSetupComplete }: SetupWizardProps) {
+export function SetupWizard({ theme, appVersion, onToggleTheme, onSetupComplete }: SetupWizardProps) {
   const [step, setStep] = useState<1 | 2>(1);
 
   // Step 1: Velocity endpoint
@@ -179,9 +181,16 @@ export function SetupWizard({ theme, onToggleTheme, onSetupComplete }: SetupWiza
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="h-16 px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-[#0A0E17]/95 flex items-center justify-between gap-8 shrink-0">
-        <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-          VelocityManager
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            VelocityManager
+          </span>
+          {isBetaVersion(appVersion) && (
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
+              Beta
+            </span>
+          )}
+        </div>
 
         <div className="flex items-center gap-3 shrink-0">
           <button
@@ -517,6 +526,10 @@ export function SetupWizard({ theme, onToggleTheme, onSetupComplete }: SetupWiza
           )}
         </div>
       </main>
+
+      <footer className="py-4 px-6 text-center text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        VelocityManager · {formatVersionDisplay(appVersion)}
+      </footer>
     </div>
   );
 }

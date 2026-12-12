@@ -129,11 +129,16 @@ export class VelocityTelemetryEngine {
     connectedAt: null,
     lastHeartbeatAt: null,
     proxyVersion: null,
+    pluginVersion: null,
+    latestPluginVersion: '0.1.0-beta',
+    updateAvailable: false,
     remoteServerCount: 0,
     remotePlugins: [],
   };
+  private appVersion = '0.1.0-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
+  private latestNodeBridgeVersion = '0.1.0-beta';
 
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();
@@ -487,9 +492,22 @@ export class VelocityTelemetryEngine {
     return Math.max(0, Math.floor((now - this.onlineSince) / 1000));
   }
 
-  public setNodeBridgeMeta(nodeBridgeUrl: string, hasPrebuiltNodeJar: boolean): void {
+  public setAppVersion(version: string): void {
+    if (version.trim()) {
+      this.appVersion = version.trim();
+    }
+  }
+
+  public setNodeBridgeMeta(
+    nodeBridgeUrl: string,
+    hasPrebuiltNodeJar: boolean,
+    latestNodeBridgeVersion?: string
+  ): void {
     this.nodeBridgeUrl = nodeBridgeUrl;
     this.hasPrebuiltNodeJar = hasPrebuiltNodeJar;
+    if (latestNodeBridgeVersion) {
+      this.latestNodeBridgeVersion = latestNodeBridgeVersion;
+    }
   }
 
   public addNodeLog(
@@ -575,6 +593,7 @@ export class VelocityTelemetryEngine {
       nodeLogsRecord[nodeId] = [...entries];
     }
     return {
+      appVersion: this.appVersion,
       config: { ...this.config },
       status: this.status,
       onlineSince: this.onlineSince,
@@ -602,6 +621,7 @@ export class VelocityTelemetryEngine {
       },
       nodeBridgeUrl: this.nodeBridgeUrl,
       hasPrebuiltNodeJar: this.hasPrebuiltNodeJar,
+      latestNodeBridgeVersion: this.latestNodeBridgeVersion,
       telemetryStorage: { ...this.telemetryStorage },
     };
   }

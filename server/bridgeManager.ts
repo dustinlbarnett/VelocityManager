@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { WebSocket, type WebSocketServer } from 'ws';
 import type { BridgeRemotePlugin, BridgeStatus } from '../src/types/velocity.ts';
+import { isBridgePluginOutdated } from './bridgeVersion.ts';
 
 export interface BridgePlayerPayload {
   uuid: string;
@@ -19,6 +20,7 @@ export interface BridgeServerPayload {
 
 export interface BridgeSnapshotPayload {
   proxyVersion?: string;
+  pluginVersion?: string;
   motd?: string;
   maxPlayers?: number;
   onlinePlayers?: number;
@@ -68,6 +70,7 @@ export class VelocityBridgeManager {
   private connectedAt: number | null = null;
   private lastHeartbeatAt: number | null = null;
   private proxyVersion: string | null = null;
+  private pluginVersion: string | null = null;
   private remoteServerCount = 0;
   private remotePlugins: BridgeRemotePlugin[] = [];
   private pendingRpcs = new Map<string, PendingRpc>();
@@ -86,17 +89,24 @@ export class VelocityBridgeManager {
     bridgeUrl: string;
     tokenMasked: string;
     hasPrebuiltJar: boolean;
+    latestPluginVersion?: string;
   }): BridgeStatus {
+    const connected = this.isConnected();
+    const latestPluginVersion = options.latestPluginVersion || '0.1.0-beta';
+    const pluginVersion = connected ? this.pluginVersion : null;
     return {
-      connected: this.isConnected(),
+      connected,
       bridgeUrl: options.bridgeUrl,
       tokenMasked: options.tokenMasked,
       hasPrebuiltJar: options.hasPrebuiltJar,
-      connectedAt: this.isConnected() ? this.connectedAt : null,
-      lastHeartbeatAt: this.isConnected() ? this.lastHeartbeatAt : null,
-      proxyVersion: this.isConnected() ? this.proxyVersion : null,
-      remoteServerCount: this.isConnected() ? this.remoteServerCount : 0,
-      remotePlugins: this.isConnected() ? [...this.remotePlugins] : [],
+      connectedAt: connected ? this.connectedAt : null,
+      lastHeartbeatAt: connected ? this.lastHeartbeatAt : null,
+      proxyVersion: connected ? this.proxyVersion : null,
+      pluginVersion,
+      latestPluginVersion,
+      updateAvailable: connected ? isBridgePluginOutdated(pluginVersion, latestPluginVersion) : false,
+      remoteServerCount: connected ? this.remoteServerCount : 0,
+      remotePlugins: connected ? [...this.remotePlugins] : [],
     };
   }
 
@@ -126,6 +136,7 @@ export class VelocityBridgeManager {
     this.connectedAt = null;
     this.lastHeartbeatAt = null;
     this.proxyVersion = null;
+    this.pluginVersion = null;
     this.remoteServerCount = 0;
     this.remotePlugins = [];
 
@@ -192,6 +203,7 @@ export class VelocityBridgeManager {
           const msg = JSON.parse(raw.toString('utf8')) as {
             type?: string;
             token?: string;
+            pluginVersion?: string;
             id?: string;
             ok?: boolean;
             message?: string;
@@ -233,6 +245,9 @@ export class VelocityBridgeManager {
             this.activeSocket = ws;
             this.connectedAt = Date.now();
             this.lastHeartbeatAt = this.connectedAt;
+            if (typeof msg.pluginVersion === 'string' && msg.pluginVersion.trim()) {
+              this.pluginVersion = msg.pluginVersion.trim().slice(0, 32);
+            }
 
             ws.send(
               JSON.stringify({
@@ -271,6 +286,9 @@ export class VelocityBridgeManager {
             if (typeof snap.proxyVersion === 'string' && snap.proxyVersion.trim()) {
               this.proxyVersion = snap.proxyVersion.trim();
             }
+            if (typeof snap.pluginVersion === 'string' && snap.pluginVersion.trim()) {
+              this.pluginVersion = snap.pluginVersion.trim().slice(0, 32);
+            }
             if (Array.isArray(snap.servers)) {
               this.remoteServerCount = snap.servers.length;
             }
@@ -282,6 +300,14 @@ export class VelocityBridgeManager {
                 description: String(p.description || ''),
                 authors: String(p.authors || ''),
               }));
+              if (!this.pluginVersion) {
+                const selfPlugin = this.remotePlugins.find(
+                  (p) => p.id.toLowerCase() === 'velocitymanager-bridge'
+                );
+                if (selfPlugin?.version && selfPlugin.version !== 'unknown') {
+                  this.pluginVersion = selfPlugin.version.slice(0, 32);
+                }
+              }
             }
             callbacks.onSnapshot(snap);
             callbacks.onConnectionChanged();

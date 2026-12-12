@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Plugin(
     id = "velocitymanager-bridge",
     name = "VelocityManagerBridge",
-    version = "1.1.0",
+    version = "0.1.0-beta",
     description = "Authenticated real-time management bridge for VelocityManager",
     authors = {"VelocityManager"}
 )
@@ -197,6 +197,7 @@ public class VelocityManagerBridgePlugin {
                     JsonObject auth = new JsonObject();
                     auth.addProperty("type", "bridge:auth");
                     auth.addProperty("token", bridgeToken);
+                    auth.addProperty("pluginVersion", getOwnPluginVersion());
                     sendJson(auth);
                 });
         } catch (Exception ex) {
@@ -271,6 +272,13 @@ public class VelocityManagerBridgePlugin {
         return arr;
     }
 
+    private String getOwnPluginVersion() {
+        return proxy.getPluginManager()
+            .getPlugin("velocitymanager-bridge")
+            .flatMap(container -> container.getDescription().getVersion())
+            .orElse("0.1.0-beta");
+    }
+
     private JsonArray collectPluginsJson() {
         JsonArray arr = new JsonArray();
         for (PluginContainer container : proxy.getPluginManager().getPlugins()) {
@@ -306,6 +314,7 @@ public class VelocityManagerBridgePlugin {
         try {
             JsonObject payload = new JsonObject();
             payload.addProperty("proxyVersion", proxy.getVersion().getName() + " " + proxy.getVersion().getVersion());
+            payload.addProperty("pluginVersion", getOwnPluginVersion());
             payload.addProperty("motd", PLAIN_TEXT.serialize(proxy.getConfiguration().getMotd()));
             payload.addProperty("maxPlayers", proxy.getConfiguration().getShowMaxPlayers());
             payload.addProperty("onlinePlayers", proxy.getPlayerCount());

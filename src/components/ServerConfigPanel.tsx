@@ -345,7 +345,7 @@ export function ServerConfigPanel({
             <p className="text-xs text-slate-600 dark:text-slate-400">
               <span className="font-mono">server.properties</span> and Paper/Spigot/Bukkit YAML files live on the{' '}
               <span className="font-mono">{node.host}:{node.port}</span> host. Install and pair{' '}
-              <span className="font-mono">VelocityManagerNodeBridge</span> (v1.1.0+) on this server so VelocityManager can read, back up, validate, and save config files safely.
+              <span className="font-mono">VelocityManagerNodeBridge</span> on this server so VelocityManager can read, back up, validate, and save config files safely.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5">

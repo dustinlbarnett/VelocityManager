@@ -140,6 +140,9 @@ export interface BridgeStatus {
   connectedAt: number | null;
   lastHeartbeatAt: number | null;
   proxyVersion: string | null;
+  pluginVersion: string | null;
+  latestPluginVersion: string;
+  updateAvailable: boolean;
   remoteServerCount: number;
   remotePlugins: BridgeRemotePlugin[];
 }
@@ -150,6 +153,8 @@ export interface NodeBridgeStatus {
   lastHeartbeatAt: number | null;
   serverSoftware: string | null;
   pluginVersion: string | null;
+  latestPluginVersion: string;
+  updateAvailable: boolean;
   tokenMasked: string;
 }
 
@@ -177,6 +182,7 @@ export interface LatencyHistoryQueryResponse {
 }
 
 export interface VelocityDashboardState {
+  appVersion: string;
   config: ProxyConfig;
   status: ProxyStatus;
   onlineSince: number | null;
@@ -195,6 +201,7 @@ export interface VelocityDashboardState {
   bridge: BridgeStatus;
   nodeBridgeUrl: string;
   hasPrebuiltNodeJar: boolean;
+  latestNodeBridgeVersion: string;
   telemetryStorage: {
     sqliteEnabled: boolean;
     retentionHours: number;
@@ -254,6 +261,7 @@ export interface AuthStatusResponse {
   configured: boolean;
   authenticated: boolean;
   username: string | null;
+  appVersion: string;
 }
 
 export interface SetupTestResult {

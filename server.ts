@@ -43,6 +43,7 @@ import {
 import { StatsDatabase } from './server/statsDb.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
 import { BackendNodeBridgeManager } from './server/nodeBridgeManager.ts';
+import { readAppVersionFromPackageJson, readPluginVersionFromPom } from './server/bridgeVersion.ts';
 import { createZipArchive } from './server/zipBuilder.ts';
 import { parseVelocityToml } from './src/utils/velocityToml.ts';
 import {
@@ -117,6 +118,18 @@ async function bootstrap() {
 
   const hasPrebuiltJar = fsSync.existsSync(PREBUILT_BRIDGE_JAR_PATH);
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
+  const appVersion = readAppVersionFromPackageJson(
+    path.resolve(process.cwd(), 'package.json'),
+    '0.1.0-beta'
+  );
+  const latestBridgePluginVersion = readPluginVersionFromPom(
+    path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
+    '0.1.0-beta'
+  );
+  const latestNodeBridgeVersion = readPluginVersionFromPom(
+    path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
+    '0.1.0-beta'
+  );
 
   const [initialPlugins, initialConfig] = await Promise.all([
     getInstalledPlugins(),
@@ -132,6 +145,7 @@ async function bootstrap() {
   statsDb.init();
 
   const engine = new VelocityTelemetryEngine(initialPlugins, persistedConfig);
+  engine.setAppVersion(appVersion);
 
   const getStorageConfig = () =>
     normalizeTelemetryStorage(persistedConfig?.telemetryStorage ?? DEFAULT_TELEMETRY_STORAGE);
@@ -167,18 +181,23 @@ async function bootstrap() {
       bridgeUrl: resolveBridgeUrl(req),
       tokenMasked: maskBridgeToken(persistedConfig?.bridge?.token),
       hasPrebuiltJar,
+      latestPluginVersion: latestBridgePluginVersion,
     });
 
   const syncAllNodeBridgeStatuses = () => {
     if (!persistedConfig) return;
     for (const b of persistedConfig.backends) {
-      const status = nodeBridgeManager.getStatusSnapshot(b.id, maskBridgeToken(b.bridgeToken));
+      const status = nodeBridgeManager.getStatusSnapshot(
+        b.id,
+        maskBridgeToken(b.bridgeToken),
+        latestNodeBridgeVersion
+      );
       engine.setNodeBridgeStatus(b.id, status);
     }
   };
 
   engine.setBridgeStatus(buildCurrentBridgeStatus());
-  engine.setNodeBridgeMeta(resolveNodeBridgeUrl(), hasPrebuiltNodeJar);
+  engine.setNodeBridgeMeta(resolveNodeBridgeUrl(), hasPrebuiltNodeJar, latestNodeBridgeVersion);
   syncAllNodeBridgeStatuses();
 
   const server = http.createServer(app);
@@ -286,13 +305,21 @@ async function bootstrap() {
     },
     onConnectionChanged: (nodeId) => {
       const backend = persistedConfig?.backends.find((b) => b.id === nodeId);
-      const status = nodeBridgeManager.getStatusSnapshot(nodeId, maskBridgeToken(backend?.bridgeToken));
+      const status = nodeBridgeManager.getStatusSnapshot(
+        nodeId,
+        maskBridgeToken(backend?.bridgeToken),
+        latestNodeBridgeVersion
+      );
       const { messages } = engine.setNodeBridgeStatus(nodeId, status);
       broadcastAll(messages);
     },
     onHeartbeat: (nodeId) => {
       const backend = persistedConfig?.backends.find((b) => b.id === nodeId);
-      const status = nodeBridgeManager.getStatusSnapshot(nodeId, maskBridgeToken(backend?.bridgeToken));
+      const status = nodeBridgeManager.getStatusSnapshot(
+        nodeId,
+        maskBridgeToken(backend?.bridgeToken),
+        latestNodeBridgeVersion
+      );
       const { messages } = engine.setNodeBridgeStatus(nodeId, status);
       broadcastAll(messages);
     },
@@ -605,7 +632,7 @@ async function bootstrap() {
 
   // Public health & auth/setup inspection
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, version: appVersion });
   });
 
   app.get('/api/auth/status', (req, res) => {
@@ -615,6 +642,7 @@ async function bootstrap() {
       configured,
       authenticated: Boolean(auth),
       username: auth ? auth.username : null,
+      appVersion,
     };
     res.json(payload);
   });
@@ -1222,7 +1250,7 @@ async function bootstrap() {
       if (!result.ok || !result.data || typeof result.data.content !== 'string') {
         const rawErr = result.message || 'Unable to read velocity.toml from bridge';
         const friendlyErr = rawErr.includes('Unsupported bridge action')
-          ? 'Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v1.1.0+) from Server & Bridge, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.'
+          ? `Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v${latestBridgePluginVersion}+) from Server & Bridge, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.`
           : rawErr;
         res.status(400).json({ error: friendlyErr });
         return;
@@ -1485,7 +1513,8 @@ async function bootstrap() {
       const savedBackend = persistedConfig?.backends.find((b) => b.id === node.id);
       const initialStatus = nodeBridgeManager.getStatusSnapshot(
         node.id,
-        maskBridgeToken(savedBackend?.bridgeToken)
+        maskBridgeToken(savedBackend?.bridgeToken),
+        latestNodeBridgeVersion
       );
       const statusMessages = engine.setNodeBridgeStatus(node.id, initialStatus).messages;
 
@@ -1572,7 +1601,8 @@ async function bootstrap() {
     const saved = updated.backends.find((b) => b.id === req.params.id);
     const status = nodeBridgeManager.getStatusSnapshot(
       req.params.id,
-      maskBridgeToken(saved?.bridgeToken)
+      maskBridgeToken(saved?.bridgeToken),
+      latestNodeBridgeVersion
     );
     const { messages } = engine.setNodeBridgeStatus(req.params.id, status);
     const evt = engine.addEvent(
@@ -1740,7 +1770,7 @@ async function bootstrap() {
 
   const translateNodeConfigRpcError = (rawErr: string, nodeName: string): string => {
     if (rawErr.includes('Unsupported node bridge action')) {
-      return `Server "${nodeName}" is running an older VelocityManagerNodeBridge plugin JAR. Download the updated Node Bridge Kit (v1.1.0+) from Servers -> Node Bridge, update plugins/velocitymanager-node-bridge.jar on ${nodeName}, and restart it.`;
+      return `Server "${nodeName}" is running an older VelocityManagerNodeBridge plugin JAR. Download the updated Node Bridge Kit (v${latestNodeBridgeVersion}+) from Servers -> Node Bridge, update plugins/velocitymanager-node-bridge.jar on ${nodeName}, and restart it.`;
     }
     return rawErr;
   };

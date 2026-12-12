@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { WebSocket, type WebSocketServer } from 'ws';
 import type { ConsoleLogLevel, NodeBridgeStatus } from '../src/types/velocity.ts';
+import { isBridgePluginOutdated } from './bridgeVersion.ts';
 
 export interface NodeLogPayload {
   level?: 'INFO' | 'WARN' | 'ERROR';
@@ -69,17 +70,24 @@ export class BackendNodeBridgeManager {
     );
   }
 
-  public getStatusSnapshot(nodeId: string, tokenMasked: string): NodeBridgeStatus {
+  public getStatusSnapshot(
+    nodeId: string,
+    tokenMasked: string,
+    latestPluginVersion = '0.1.0-beta'
+  ): NodeBridgeStatus {
     const conn = this.connections.get(nodeId);
     const connected = Boolean(
       conn && conn.socket.authenticated && conn.socket.readyState === WebSocket.OPEN
     );
+    const pluginVersion = connected && conn ? conn.pluginVersion : null;
     return {
       connected,
       connectedAt: connected && conn ? conn.connectedAt : null,
       lastHeartbeatAt: connected && conn ? conn.lastHeartbeatAt : null,
       serverSoftware: connected && conn ? conn.serverSoftware : null,
-      pluginVersion: connected && conn ? conn.pluginVersion : null,
+      pluginVersion,
+      latestPluginVersion,
+      updateAvailable: connected ? isBridgePluginOutdated(pluginVersion, latestPluginVersion) : false,
       tokenMasked,
     };
   }
