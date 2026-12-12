@@ -30,12 +30,14 @@ import {
   maskBridgeToken,
   type PersistedAppConfig,
   rotateBridgeToken,
+  rotateNodeBridgeToken,
   SetupAlreadyCompletedError,
   updatePersistedProxyAndBackends,
   validateAndNormalizeBackup,
   validateBackupBackends,
 } from './server/configStore.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
+import { BackendNodeBridgeManager } from './server/nodeBridgeManager.ts';
 import { createZipArchive } from './server/zipBuilder.ts';
 import { parseVelocityToml } from './src/utils/velocityToml.ts';
 import {
@@ -60,8 +62,14 @@ const PREBUILT_BRIDGE_JAR_PATH = path.resolve(
   'velocitymanager-bridge.jar'
 );
 const BRIDGE_PLUGIN_SRC_DIR = path.resolve(process.cwd(), 'bridge-plugin');
+const PREBUILT_NODE_BRIDGE_JAR_PATH = path.resolve(
+  process.cwd(),
+  'public-assets',
+  'velocitymanager-node-bridge.jar'
+);
+const NODE_BRIDGE_PLUGIN_SRC_DIR = path.resolve(process.cwd(), 'node-bridge-plugin');
 
-function resolveBridgeUrl(req?: express.Request): string {
+function resolveWebSocketEndpointUrl(req?: express.Request | http.IncomingMessage, suffix = '/bridge'): string {
   const hostHeader = req?.headers['x-forwarded-host'] || req?.headers.host;
   const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
   if (rawHost && typeof rawHost === 'string') {
@@ -73,16 +81,24 @@ function resolveBridgeUrl(req?: express.Request): string {
       const protoHeader = req?.headers['x-forwarded-proto'];
       const proto = Array.isArray(protoHeader)
         ? protoHeader[0]
-        : protoHeader || (req?.secure ? 'https' : 'http');
+        : protoHeader || ((req as express.Request | undefined)?.secure ? 'https' : 'http');
       const wsProto = String(proto).toLowerCase().includes('https') ? 'wss' : 'ws';
-      return `${wsProto}://${cleanHost}/bridge`;
+      return `${wsProto}://${cleanHost}${suffix}`;
     }
   }
   const appUrl = process.env.APP_URL?.trim();
   if (appUrl && /^https?:\/\//i.test(appUrl)) {
-    return `${appUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}/bridge`;
+    return `${appUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}${suffix}`;
   }
-  return `ws://127.0.0.1:${PORT}/bridge`;
+  return `ws://127.0.0.1:${PORT}${suffix}`;
+}
+
+function resolveBridgeUrl(req?: express.Request | http.IncomingMessage): string {
+  return resolveWebSocketEndpointUrl(req, '/bridge');
+}
+
+function resolveNodeBridgeUrl(req?: express.Request | http.IncomingMessage): string {
+  return resolveWebSocketEndpointUrl(req, '/node-bridge');
 }
 
 async function bootstrap() {
@@ -91,6 +107,7 @@ async function bootstrap() {
   app.use(express.json({ limit: '1mb' }));
 
   const hasPrebuiltJar = fsSync.existsSync(PREBUILT_BRIDGE_JAR_PATH);
+  const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
 
   const [initialPlugins, initialConfig] = await Promise.all([
     getInstalledPlugins(),
@@ -101,6 +118,7 @@ async function bootstrap() {
   let broadcast: (message: WsServerMessage) => void = () => undefined;
 
   const bridgeManager = new VelocityBridgeManager();
+  const nodeBridgeManager = new BackendNodeBridgeManager();
   const engine = new VelocityTelemetryEngine(initialPlugins, persistedConfig);
 
   const buildCurrentBridgeStatus = (req?: express.Request) =>
@@ -110,11 +128,22 @@ async function bootstrap() {
       hasPrebuiltJar,
     });
 
+  const syncAllNodeBridgeStatuses = () => {
+    if (!persistedConfig) return;
+    for (const b of persistedConfig.backends) {
+      const status = nodeBridgeManager.getStatusSnapshot(b.id, maskBridgeToken(b.bridgeToken));
+      engine.setNodeBridgeStatus(b.id, status);
+    }
+  };
+
   engine.setBridgeStatus(buildCurrentBridgeStatus());
+  engine.setNodeBridgeMeta(resolveNodeBridgeUrl(), hasPrebuiltNodeJar);
+  syncAllNodeBridgeStatuses();
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const wssBridge = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 * 1024 });
+  const wssNodeBridge = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
 
   server.on('upgrade', (request, socket, head) => {
     const reqPath = (request.url || '').split('?')[0];
@@ -125,6 +154,10 @@ async function bootstrap() {
     } else if (reqPath === '/bridge') {
       wssBridge.handleUpgrade(request, socket, head, (ws) => {
         wssBridge.emit('connection', ws, request);
+      });
+    } else if (reqPath === '/node-bridge') {
+      wssNodeBridge.handleUpgrade(request, socket, head, (ws) => {
+        wssNodeBridge.emit('connection', ws, request);
       });
     } else {
       socket.destroy();
@@ -178,7 +211,11 @@ async function bootstrap() {
         void updatePersistedProxyAndBackends({
           backends: engine.getPersistedSnapshot().backends,
         }).then((updated) => {
-          if (updated) persistedConfig = updated;
+          if (updated) {
+            persistedConfig = updated;
+            syncAllNodeBridgeStatuses();
+            broadcast({ type: 'state:init', payload: engine.getState() });
+          }
         });
       }
     },
@@ -193,6 +230,40 @@ async function bootstrap() {
         String(log.message || '').slice(0, 1000)
       );
       broadcast({ type: 'log:new', payload: entry });
+    },
+  });
+
+  nodeBridgeManager.attachWebSocketServer(wssNodeBridge, {
+    resolveNodeByToken: (candidateToken) => {
+      if (!persistedConfig?.backends?.length) return null;
+      for (const b of persistedConfig.backends) {
+        if (b.bridgeToken && BackendNodeBridgeManager.verifyToken(candidateToken, b.bridgeToken)) {
+          return { id: b.id, name: b.name };
+        }
+      }
+      return null;
+    },
+    onConnectionChanged: (nodeId) => {
+      const backend = persistedConfig?.backends.find((b) => b.id === nodeId);
+      const status = nodeBridgeManager.getStatusSnapshot(nodeId, maskBridgeToken(backend?.bridgeToken));
+      const { messages } = engine.setNodeBridgeStatus(nodeId, status);
+      broadcastAll(messages);
+    },
+    onHeartbeat: (nodeId) => {
+      const backend = persistedConfig?.backends.find((b) => b.id === nodeId);
+      const status = nodeBridgeManager.getStatusSnapshot(nodeId, maskBridgeToken(backend?.bridgeToken));
+      const { messages } = engine.setNodeBridgeStatus(nodeId, status);
+      broadcastAll(messages);
+    },
+    onLog: (nodeId, log) => {
+      const entry = engine.addNodeLog(
+        nodeId,
+        log.level,
+        log.source,
+        log.message,
+        log.timestamp
+      );
+      broadcast({ type: 'node:log:new', payload: { nodeId, entry } });
     },
   });
 
@@ -328,6 +399,7 @@ async function bootstrap() {
       if (session && session.username === persistedConfig.auth.username) {
         const wasIdle = !hasAuthenticatedClients(ws);
         ws.authenticated = true;
+        engine.setNodeBridgeMeta(resolveNodeBridgeUrl(request), hasPrebuiltNodeJar);
         ws.send(JSON.stringify({ type: 'auth:ok', username: session.username } satisfies WsServerMessage));
         ws.send(JSON.stringify({ type: 'state:init', payload: engine.getState() } satisfies WsServerMessage));
         if (wasIdle && engine.isConfigured() && engine.getState().status !== 'paused') {
@@ -558,8 +630,10 @@ async function bootstrap() {
       };
 
       persistedConfig = await createInitialConfig(newConfig);
-      engine.applyInitialSetup(newConfig.proxy, newConfig.backends);
+      engine.applyInitialSetup(persistedConfig.proxy, persistedConfig.backends);
       engine.setBridgeStatus(buildCurrentBridgeStatus(req));
+      engine.setNodeBridgeMeta(resolveNodeBridgeUrl(req), hasPrebuiltNodeJar);
+      syncAllNodeBridgeStatuses();
       telemetryScheduler.configure({
         intervalMs: newConfig.proxy.probeIntervalMs,
         minIntervalMs: 5_000,
@@ -627,7 +701,8 @@ async function bootstrap() {
   });
 
   // Protected state & telemetry endpoints
-  app.get('/api/state', requireAuth, (_req, res) => {
+  app.get('/api/state', requireAuth, (req, res) => {
+    engine.setNodeBridgeMeta(resolveNodeBridgeUrl(req), hasPrebuiltNodeJar);
     res.json(engine.getState());
   });
 
@@ -746,6 +821,7 @@ async function bootstrap() {
       persistedConfig = updatedConfig;
 
       const { messages } = engine.applyRestoredConfig(normalized);
+      syncAllNodeBridgeStatuses();
       telemetryScheduler.configure({
         intervalMs: normalized.proxy.probeIntervalMs,
         minIntervalMs: 5_000,
@@ -1152,6 +1228,13 @@ async function bootstrap() {
           backends: engine.getPersistedSnapshot().backends,
         })) ?? persistedConfig;
 
+      const savedBackend = persistedConfig?.backends.find((b) => b.id === node.id);
+      const initialStatus = nodeBridgeManager.getStatusSnapshot(
+        node.id,
+        maskBridgeToken(savedBackend?.bridgeToken)
+      );
+      const statusMessages = engine.setNodeBridgeStatus(node.id, initialStatus).messages;
+
       if (bridgeManager.isConnected()) {
         await bridgeManager
           .callRpc('server.register', {
@@ -1162,8 +1245,9 @@ async function bootstrap() {
           .catch(() => undefined);
       }
 
-      broadcastAll(messages);
-      res.status(201).json({ ok: true, node });
+      broadcastAll([...messages, ...statusMessages]);
+      const latestNode = engine.getState().backends.find((b) => b.id === node.id) ?? node;
+      res.status(201).json({ ok: true, node: latestNode });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add backend node' });
     }
@@ -1183,6 +1267,7 @@ async function bootstrap() {
     try {
       const target = engine.getState().backends.find((b) => b.id === req.params.id);
       const { messages } = engine.removeBackendServer(req.params.id);
+      nodeBridgeManager.disconnectNode(req.params.id, 'Backend server removed from VelocityManager');
       persistedConfig =
         (await updatePersistedProxyAndBackends({
           backends: engine.getPersistedSnapshot().backends,
@@ -1199,6 +1284,180 @@ async function bootstrap() {
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Backend node not found' });
     }
+  });
+
+  // Backend Node Bridge pairing, console commands, and log management
+  app.post('/api/nodes/:id/bridge/token', requireAuth, (req, res) => {
+    const backend = persistedConfig?.backends.find((b) => b.id === req.params.id);
+    if (!backend || !backend.bridgeToken) {
+      res.status(404).json({ error: 'Backend server or node bridge token not found' });
+      return;
+    }
+    res.json({
+      token: backend.bridgeToken,
+      nodeBridgeUrl: resolveNodeBridgeUrl(req),
+      nodeName: backend.name,
+    });
+  });
+
+  app.post('/api/nodes/:id/bridge/rotate-token', requireAuth, async (req, res) => {
+    const updated = await rotateNodeBridgeToken(req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    persistedConfig = updated;
+    nodeBridgeManager.disconnectNode(req.params.id, 'Node bridge token rotated by administrator');
+    const saved = updated.backends.find((b) => b.id === req.params.id);
+    const status = nodeBridgeManager.getStatusSnapshot(
+      req.params.id,
+      maskBridgeToken(saved?.bridgeToken)
+    );
+    const { messages } = engine.setNodeBridgeStatus(req.params.id, status);
+    const evt = engine.addEvent(
+      'node',
+      'warning',
+      `Rotated Node Bridge secret token for ${saved?.name || req.params.id}`
+    );
+    broadcastAll(messages);
+    broadcast({ type: 'event:new', payload: evt });
+    const latestLog = engine.getLatestLog();
+    if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+    res.json({
+      ok: true,
+      status,
+      token: saved?.bridgeToken,
+      nodeBridgeUrl: resolveNodeBridgeUrl(req),
+    });
+  });
+
+  app.get('/api/nodes/:id/bridge/plugin/jar', requireAuth, (req, res) => {
+    const backend = persistedConfig?.backends.find((b) => b.id === req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    if (!hasPrebuiltNodeJar) {
+      res.status(404).json({
+        error:
+          'Prebuilt node bridge JAR is not included in dev mode; use Download Node Bridge Kit (.zip) instead.',
+      });
+      return;
+    }
+    res.download(PREBUILT_NODE_BRIDGE_JAR_PATH, 'velocitymanager-node-bridge.jar');
+  });
+
+  app.get('/api/nodes/:id/bridge/plugin/config', requireAuth, (req, res) => {
+    const backend = persistedConfig?.backends.find((b) => b.id === req.params.id);
+    if (!backend || !backend.bridgeToken) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const nodeBridgeUrl = resolveNodeBridgeUrl(req);
+    const safeUrl = nodeBridgeUrl.replace(/"/g, '');
+    const safeToken = backend.bridgeToken.replace(/"/g, '');
+    const content = [
+      `# VelocityManagerNodeBridge configuration for "${backend.name}"`,
+      '# Place inside: plugins/VelocityManagerNodeBridge/config.yml',
+      `bridge-url: "${safeUrl}"`,
+      `node-token: "${safeToken}"`,
+      '',
+    ].join('\n');
+    res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="config-${backend.id}.yml"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(content);
+  });
+
+  app.get('/api/nodes/:id/bridge/plugin/bundle', requireAuth, async (req, res) => {
+    const backend = persistedConfig?.backends.find((b) => b.id === req.params.id);
+    if (!backend || !backend.bridgeToken) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const nodeBridgeUrl = resolveNodeBridgeUrl(req);
+      const safeUrl = nodeBridgeUrl.replace(/"/g, '');
+      const safeToken = backend.bridgeToken.replace(/"/g, '');
+      const [pomXml, readmeMd, pluginYml, javaSource] = await Promise.all([
+        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'), 'utf8'),
+        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'README.md'), 'utf8'),
+        fs.readFile(path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'src/main/resources/plugin.yml'), 'utf8'),
+        fs.readFile(
+          path.join(
+            NODE_BRIDGE_PLUGIN_SRC_DIR,
+            'src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java'
+          ),
+          'utf8'
+        ),
+      ]);
+
+      const configYml = [
+        `# VelocityManagerNodeBridge configuration for "${backend.name}"`,
+        '# Copy to plugins/VelocityManagerNodeBridge/config.yml on this backend server',
+        `bridge-url: "${safeUrl}"`,
+        `node-token: "${safeToken}"`,
+        '',
+      ].join('\n');
+
+      const entries: Array<{ name: string; content: string | Buffer }> = [
+        { name: 'velocitymanager-node-bridge/pom.xml', content: pomXml },
+        { name: 'velocitymanager-node-bridge/README.md', content: readmeMd },
+        { name: 'velocitymanager-node-bridge/src/main/resources/plugin.yml', content: pluginYml },
+        { name: 'velocitymanager-node-bridge/src/main/resources/config.yml', content: configYml },
+        {
+          name: 'velocitymanager-node-bridge/src/main/java/dev/velocitymanager/nodebridge/VelocityManagerNodeBridgePlugin.java',
+          content: javaSource,
+        },
+        { name: 'velocitymanager-node-bridge/config.yml', content: configYml },
+      ];
+
+      if (hasPrebuiltNodeJar) {
+        const jarBuf = await fs.readFile(PREBUILT_NODE_BRIDGE_JAR_PATH);
+        entries.push({
+          name: 'velocitymanager-node-bridge/velocitymanager-node-bridge.jar',
+          content: jarBuf,
+        });
+      }
+
+      const zipBuf = createZipArchive(entries);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="velocitymanager-node-bridge-${backend.id}.zip"`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to package node bridge plugin bundle',
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/console/command', requireAuth, async (req, res) => {
+    try {
+      const command = String(req.body?.command || '');
+      const result = await engine.executeNodeCommand(req.params.id, command, (cmd) =>
+        nodeBridgeManager.callRpc(req.params.id, 'command.execute', { command: cmd })
+      );
+      broadcastAll(result.incrementalMessages);
+      res.json({ ok: true, logs: result.outputLogs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Backend command execution failed';
+      res.status(msg === 'Backend server not found' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/nodes/:id/console/clear', requireAuth, (req, res) => {
+    const exists = engine.getState().backends.some((b) => b.id === req.params.id);
+    if (!exists) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const initialLog = engine.clearNodeLogs(req.params.id);
+    broadcast({ type: 'node:logs:cleared', payload: { nodeId: req.params.id, initialLog } });
+    res.json({ ok: true });
   });
 
   // Velocity Console / Terminal commands & log management
@@ -1445,6 +1704,7 @@ async function bootstrap() {
   const shutdown = () => {
     telemetryScheduler.stop();
     bridgeManager.dispose();
+    nodeBridgeManager.dispose();
     heartbeatStopped = true;
     if (heartbeatTimer) {
       clearTimeout(heartbeatTimer);
@@ -1456,6 +1716,7 @@ async function bootstrap() {
     }
     wss.close();
     wssBridge.close();
+    wssNodeBridge.close();
     const forceTimer = setTimeout(() => process.exit(0), 3000);
     forceTimer.unref();
     server.close(() => {

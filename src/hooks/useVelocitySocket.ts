@@ -6,6 +6,7 @@ import type {
   ConfigBackupPayload,
   ConnectedPlayer,
   InstalledPlugin,
+  NodeBridgeStatus,
   PlayersDelta,
   PluginsDelta,
   ProxyConfig,
@@ -262,6 +263,43 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
           setState((prev) => (prev ? { ...prev, velocityUpdate: msg.payload } : prev));
         } else if (msg.type === 'bridge:updated') {
           setState((prev) => (prev ? { ...prev, bridge: msg.payload } : prev));
+        } else if (msg.type === 'node:log:new') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const { nodeId, entry } = msg.payload;
+            const existing = prev.nodeLogs[nodeId] ?? [];
+            if (existing.some((l) => l.id === entry.id)) return prev;
+            return {
+              ...prev,
+              nodeLogs: {
+                ...prev.nodeLogs,
+                [nodeId]: [...existing, entry].slice(-250),
+              },
+            };
+          });
+        } else if (msg.type === 'node:logs:cleared') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const { nodeId, initialLog } = msg.payload;
+            return {
+              ...prev,
+              nodeLogs: {
+                ...prev.nodeLogs,
+                [nodeId]: initialLog ? [initialLog] : [],
+              },
+            };
+          });
+        } else if (msg.type === 'node:bridge:updated') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const { nodeId, status } = msg.payload;
+            return {
+              ...prev,
+              backends: prev.backends.map((b) =>
+                b.id === nodeId ? { ...b, nodeBridge: status } : b
+              ),
+            };
+          });
         }
       } catch {
         // Ignore malformed frame
@@ -539,6 +577,99 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     [requestJson]
   );
 
+  const sendNodeConsoleCommand = useCallback(
+    (nodeId: string, command: string) =>
+      requestJson(`/api/nodes/${encodeURIComponent(nodeId)}/console/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command }),
+      }),
+    [requestJson]
+  );
+
+  const clearNodeConsoleLogs = useCallback(
+    (nodeId: string) =>
+      requestJson(`/api/nodes/${encodeURIComponent(nodeId)}/console/clear`, {
+        method: 'POST',
+      }),
+    [requestJson]
+  );
+
+  const revealNodeBridgeToken = useCallback(
+    (nodeId: string) =>
+      requestJson<{ token: string; nodeBridgeUrl: string; nodeName: string }>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/bridge/token`,
+        {
+          method: 'POST',
+        }
+      ),
+    [requestJson]
+  );
+
+  const rotateNodeBridgeToken = useCallback(
+    async (nodeId: string) => {
+      const res = await requestJson<{
+        ok: boolean;
+        status: NodeBridgeStatus;
+        token: string;
+        nodeBridgeUrl: string;
+      }>(`/api/nodes/${encodeURIComponent(nodeId)}/bridge/rotate-token`, {
+        method: 'POST',
+      });
+      if (res.status) {
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                backends: prev.backends.map((b) =>
+                  b.id === nodeId ? { ...b, nodeBridge: res.status } : b
+                ),
+              }
+            : prev
+        );
+      }
+      return res;
+    },
+    [requestJson]
+  );
+
+  const downloadNodeBridgeAsset = useCallback(
+    async (nodeId: string, kind: 'jar' | 'bundle' | 'config', filename: string) => {
+      setActionError(null);
+      const res = await fetch(
+        `/api/nodes/${encodeURIComponent(nodeId)}/bridge/plugin/${kind}`,
+        {
+          credentials: 'same-origin',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }
+      );
+      if (res.status === 401) {
+        onUnauthorizedRef.current();
+        throw new Error('Session expired. Please sign in again.');
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const msg = (data as { error?: string }).error || `Download failed (${res.status})`;
+        setActionError(msg);
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    },
+    [token]
+  );
+
   const checkAllUpdates = useCallback(
     () =>
       requestJson('/api/updates/check', {
@@ -693,6 +824,11 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     uninstallPlugin,
     sendConsoleCommand,
     clearConsoleLogs,
+    sendNodeConsoleCommand,
+    clearNodeConsoleLogs,
+    revealNodeBridgeToken,
+    rotateNodeBridgeToken,
+    downloadNodeBridgeAsset,
     checkAllUpdates,
     reloadProxy,
     shutdownProxy,

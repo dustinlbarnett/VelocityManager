@@ -9,6 +9,9 @@ export interface PersistedBackendConfig {
   host: string;
   port: number;
   maxPlayers: number;
+  bridgeToken?: string;
+  bridgeTokenCreatedAt?: number;
+  bridgeTokenRotatedAt?: number;
 }
 
 export interface PersistedAuthConfig {
@@ -40,6 +43,10 @@ export interface PersistedAppConfig {
 
 export function generateBridgeToken(): string {
   return `vm_br_${crypto.randomBytes(24).toString('base64url')}`;
+}
+
+export function generateNodeBridgeToken(): string {
+  return `vm_node_${crypto.randomBytes(24).toString('base64url')}`;
 }
 
 export function maskBridgeToken(token?: string | null): string {
@@ -111,22 +118,60 @@ export async function loadAppConfig(): Promise<PersistedAppConfig | null> {
     if (!isValidPersistedConfig(parsed)) {
       return null;
     }
+    let mutated = false;
+    const rawBackends = Array.isArray(parsed.backends) ? parsed.backends : [];
+    const now = Date.now();
+    const backendsWithTokens = rawBackends.map((b) => {
+      if (b.bridgeToken && b.bridgeToken.trim()) {
+        return b;
+      }
+      mutated = true;
+      return {
+        ...b,
+        bridgeToken: generateNodeBridgeToken(),
+        bridgeTokenCreatedAt: now,
+      };
+    });
+
     const normalized: PersistedAppConfig = {
       ...parsed,
-      backends: Array.isArray(parsed.backends) ? parsed.backends : [],
+      backends: backendsWithTokens,
     };
     if (!normalized.bridge?.token) {
       normalized.bridge = {
         token: generateBridgeToken(),
-        createdAt: Date.now(),
+        createdAt: now,
       };
-      normalized.updatedAt = Date.now();
+      mutated = true;
+    }
+    if (mutated) {
+      normalized.updatedAt = now;
       await writeAtomicConfig(normalized);
     }
     return normalized;
   } catch {
     return null;
   }
+}
+
+function ensureBackendTokens(
+  backends: PersistedBackendConfig[],
+  previousBackends: PersistedBackendConfig[] = []
+): PersistedBackendConfig[] {
+  const prevById = new Map(previousBackends.map((b) => [b.id, b]));
+  const now = Date.now();
+  return backends.map((b) => {
+    const prev = prevById.get(b.id);
+    const token = b.bridgeToken || prev?.bridgeToken || generateNodeBridgeToken();
+    const createdAt = b.bridgeTokenCreatedAt ?? prev?.bridgeTokenCreatedAt ?? now;
+    const rotatedAt = b.bridgeTokenRotatedAt ?? prev?.bridgeTokenRotatedAt;
+    return {
+      ...b,
+      bridgeToken: token,
+      bridgeTokenCreatedAt: createdAt,
+      ...(rotatedAt !== undefined ? { bridgeTokenRotatedAt: rotatedAt } : {}),
+    };
+  });
 }
 
 export function createInitialConfig(config: PersistedAppConfig): Promise<PersistedAppConfig> {
@@ -137,6 +182,7 @@ export function createInitialConfig(config: PersistedAppConfig): Promise<Persist
     }
     const withBridge: PersistedAppConfig = {
       ...config,
+      backends: ensureBackendTokens(config.backends || []),
       bridge: config.bridge?.token
         ? config.bridge
         : {
@@ -156,10 +202,13 @@ export function updatePersistedProxyAndBackends(update: {
   return serializeWrite(async () => {
     const existing = await loadAppConfig();
     if (!existing) return null;
+    const nextBackends = update.backends
+      ? ensureBackendTokens(update.backends, existing.backends)
+      : existing.backends;
     const next: PersistedAppConfig = {
       ...existing,
       proxy: update.proxy ?? existing.proxy,
-      backends: update.backends ?? existing.backends,
+      backends: nextBackends,
       updatedAt: Date.now(),
     };
     await writeAtomicConfig(next);
@@ -179,6 +228,31 @@ export function rotateBridgeToken(): Promise<PersistedAppConfig | null> {
         createdAt: existing.bridge?.createdAt ?? now,
         rotatedAt: now,
       },
+      updatedAt: now,
+    };
+    await writeAtomicConfig(next);
+    return next;
+  });
+}
+
+export function rotateNodeBridgeToken(nodeId: string): Promise<PersistedAppConfig | null> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (!existing) return null;
+    const idx = existing.backends.findIndex((b) => b.id === nodeId);
+    if (idx === -1) return null;
+    const now = Date.now();
+    const nextBackends = [...existing.backends];
+    const target = nextBackends[idx];
+    nextBackends[idx] = {
+      ...target,
+      bridgeToken: generateNodeBridgeToken(),
+      bridgeTokenCreatedAt: target.bridgeTokenCreatedAt ?? now,
+      bridgeTokenRotatedAt: now,
+    };
+    const next: PersistedAppConfig = {
+      ...existing,
+      backends: nextBackends,
       updatedAt: now,
     };
     await writeAtomicConfig(next);

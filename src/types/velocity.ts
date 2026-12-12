@@ -32,6 +32,7 @@ export interface BackendServer {
   motd: string;
   lastCheckedAt: number;
   lastError?: string;
+  nodeBridge?: NodeBridgeStatus;
 }
 
 export interface ConnectedPlayer {
@@ -143,6 +144,15 @@ export interface BridgeStatus {
   remotePlugins: BridgeRemotePlugin[];
 }
 
+export interface NodeBridgeStatus {
+  connected: boolean;
+  connectedAt: number | null;
+  lastHeartbeatAt: number | null;
+  serverSoftware: string | null;
+  pluginVersion: string | null;
+  tokenMasked: string;
+}
+
 export interface VelocityDashboardState {
   config: ProxyConfig;
   status: ProxyStatus;
@@ -157,8 +167,11 @@ export interface VelocityDashboardState {
   plugins: InstalledPlugin[];
   events: ServerEvent[];
   logs: ConsoleLogEntry[];
+  nodeLogs: Record<string, ConsoleLogEntry[]>;
   velocityUpdate: VelocityUpdateStatus;
   bridge: BridgeStatus;
+  nodeBridgeUrl: string;
+  hasPrebuiltNodeJar: boolean;
 }
 
 export interface VelocityUpdateStatus {
@@ -261,7 +274,10 @@ export type WsServerMessage =
   | { type: 'log:new'; payload: ConsoleLogEntry }
   | { type: 'logs:cleared'; payload?: { initialLog?: ConsoleLogEntry } }
   | { type: 'velocityUpdate:updated'; payload: VelocityUpdateStatus }
-  | { type: 'bridge:updated'; payload: BridgeStatus };
+  | { type: 'bridge:updated'; payload: BridgeStatus }
+  | { type: 'node:log:new'; payload: { nodeId: string; entry: ConsoleLogEntry } }
+  | { type: 'node:logs:cleared'; payload: { nodeId: string; initialLog?: ConsoleLogEntry } }
+  | { type: 'node:bridge:updated'; payload: { nodeId: string; status: NodeBridgeStatus } };
 
 export interface VelocityTomlState {
   content: string;

@@ -1,10 +1,30 @@
-import { useState } from 'react';
-import { Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FileCode2,
+  KeyRound,
+  Link2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { BackendServer } from '../types/velocity';
 
 interface BackendNodesPanelProps {
   backends: BackendServer[];
   bridgeConnected: boolean;
+  nodeBridgeUrl: string;
+  hasPrebuiltNodeJar: boolean;
+  initialPairingNodeId?: string | null;
+  onClearInitialPairingNode?: () => void;
   onAddNode: (input: {
     name: string;
     host: string;
@@ -13,14 +33,35 @@ interface BackendNodesPanelProps {
   }) => Promise<unknown>;
   onPingNode: (id: string) => Promise<unknown>;
   onRemoveNode: (id: string) => Promise<unknown>;
+  onRevealNodeToken: (id: string) => Promise<{
+    token: string;
+    nodeBridgeUrl: string;
+    nodeName: string;
+  }>;
+  onRotateNodeToken: (id: string) => Promise<{
+    token: string;
+    nodeBridgeUrl: string;
+  }>;
+  onDownloadNodeBridgeAsset: (
+    nodeId: string,
+    kind: 'jar' | 'bundle' | 'config',
+    filename: string
+  ) => Promise<void>;
 }
 
 export function BackendNodesPanel({
   backends,
   bridgeConnected,
+  nodeBridgeUrl,
+  hasPrebuiltNodeJar,
+  initialPairingNodeId,
+  onClearInitialPairingNode,
   onAddNode,
   onPingNode,
   onRemoveNode,
+  onRevealNodeToken,
+  onRotateNodeToken,
+  onDownloadNodeBridgeAsset,
 }: BackendNodesPanelProps) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [name, setName] = useState('');
@@ -30,6 +71,40 @@ export function BackendNodesPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [pairingNodeId, setPairingNodeId] = useState<string | null>(null);
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [revealedUrl, setRevealedUrl] = useState<string | null>(null);
+  const [revealingToken, setRevealingToken] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [confirmRotateToken, setConfirmRotateToken] = useState(false);
+  const [copiedField, setCopiedField] = useState<'url' | 'token' | 'yml' | null>(null);
+  const [downloadingAsset, setDownloadingAsset] = useState<string | null>(null);
+  const [pairingFeedback, setPairingFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (initialPairingNodeId) {
+      setPairingNodeId(initialPairingNodeId);
+      setRevealedToken(null);
+      setRevealedUrl(null);
+      setConfirmRotateToken(false);
+      setPairingFeedback(null);
+      onClearInitialPairingNode?.();
+    }
+  }, [initialPairingNodeId, onClearInitialPairingNode]);
+
+  useEffect(() => {
+    if (pairingNodeId && !backends.some((b) => b.id === pairingNodeId)) {
+      setPairingNodeId(null);
+      setRevealedToken(null);
+      setRevealedUrl(null);
+    }
+  }, [backends, pairingNodeId]);
+
+  const pairingNode = backends.find((b) => b.id === pairingNodeId) ?? null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,15 +137,129 @@ export function BackendNodesPanel({
     }
   };
 
+  const openPairingFor = (nodeId: string) => {
+    if (pairingNodeId === nodeId) {
+      setPairingNodeId(null);
+      setRevealedToken(null);
+      setRevealedUrl(null);
+      setConfirmRotateToken(false);
+      setPairingFeedback(null);
+      return;
+    }
+    setPairingNodeId(nodeId);
+    setRevealedToken(null);
+    setRevealedUrl(null);
+    setConfirmRotateToken(false);
+    setPairingFeedback(null);
+  };
+
+  const copyText = async (text: string, field: 'url' | 'token' | 'yml') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
+    } catch {
+      setPairingFeedback({
+        type: 'error',
+        text: 'Clipboard access was blocked by the browser.',
+      });
+    }
+  };
+
+  const handleToggleRevealToken = async () => {
+    if (!pairingNode) return;
+    if (revealedToken) {
+      setRevealedToken(null);
+      return;
+    }
+    setRevealingToken(true);
+    setPairingFeedback(null);
+    try {
+      const res = await onRevealNodeToken(pairingNode.id);
+      setRevealedToken(res.token);
+      setRevealedUrl(res.nodeBridgeUrl);
+    } catch (err) {
+      setPairingFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to reveal node bridge token',
+      });
+    } finally {
+      setRevealingToken(false);
+    }
+  };
+
+  const handleCopyToken = async () => {
+    if (!pairingNode) return;
+    setPairingFeedback(null);
+    try {
+      let token = revealedToken;
+      if (!token) {
+        const res = await onRevealNodeToken(pairingNode.id);
+        setRevealedToken(res.token);
+        setRevealedUrl(res.nodeBridgeUrl);
+        token = res.token;
+      }
+      await copyText(token, 'token');
+    } catch (err) {
+      setPairingFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to copy node bridge token',
+      });
+    }
+  };
+
+  const handleRotateToken = async () => {
+    if (!pairingNode) return;
+    setRotatingToken(true);
+    setPairingFeedback(null);
+    try {
+      const res = await onRotateNodeToken(pairingNode.id);
+      setRevealedToken(res.token);
+      setRevealedUrl(res.nodeBridgeUrl);
+      setConfirmRotateToken(false);
+      setPairingFeedback({
+        type: 'success',
+        text: `Rotated Node Bridge token for ${pairingNode.name}. Update config.yml on that server to reconnect.`,
+      });
+    } catch (err) {
+      setPairingFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to rotate node bridge token',
+      });
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
+  const handleDownload = async (kind: 'jar' | 'bundle' | 'config', filename: string) => {
+    if (!pairingNode) return;
+    setDownloadingAsset(kind);
+    setPairingFeedback(null);
+    try {
+      await onDownloadNodeBridgeAsset(pairingNode.id, kind, filename);
+    } catch (err) {
+      setPairingFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Download failed',
+      });
+    } finally {
+      setDownloadingAsset(null);
+    }
+  };
+
+  const effectiveBridgeUrl = revealedUrl || nodeBridgeUrl || 'ws://127.0.0.1:3000/node-bridge';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Backend Servers</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            Backend Servers
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             {bridgeConnected
-              ? 'Manage downstream Paper, Folia, or Minecraft servers registered on your Velocity proxy.'
-              : 'Configure downstream backend servers and monitor their health. Pair Management Bridge to register and sync servers dynamically on Velocity.'}
+              ? 'Manage downstream Paper, Folia, or Minecraft servers and pair Node Bridge for live console streaming.'
+              : 'Configure downstream backend servers, monitor health, and pair Node Bridge for live console streaming.'}
           </p>
         </div>
 
@@ -90,7 +279,9 @@ export function BackendNodesPanel({
           className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Register Backend Server</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Register Backend Server
+            </h2>
             <span className="text-xs text-slate-600 dark:text-slate-400">
               {bridgeConnected ? 'Registers on Velocity + Health Check' : 'Saved locally + Health Check'}
             </span>
@@ -104,7 +295,9 @@ export function BackendNodesPanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Server ID</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Server ID
+              </label>
               <input
                 type="text"
                 required
@@ -115,7 +308,9 @@ export function BackendNodesPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Host / IP</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Host / IP
+              </label>
               <input
                 type="text"
                 required
@@ -126,7 +321,9 @@ export function BackendNodesPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Port</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Port
+              </label>
               <input
                 type="number"
                 required
@@ -138,7 +335,9 @@ export function BackendNodesPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Fallback Max Slots</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Fallback Max Slots
+              </label>
               <input
                 type="number"
                 min={1}
@@ -173,7 +372,9 @@ export function BackendNodesPanel({
         {backends.length === 0 ? (
           <div className="p-10 text-center">
             <Server className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
-            <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">No backend servers configured</p>
+            <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">
+              No backend servers configured
+            </p>
             <p className="text-xs text-slate-500 mt-1">
               Add a Paper, Folia, or downstream server—or connect Management Bridge to import servers from Velocity automatically.
             </p>
@@ -186,72 +387,357 @@ export function BackendNodesPanel({
                   <th className="py-3 px-5 font-medium">Node</th>
                   <th className="py-3 px-3 font-medium">Endpoint</th>
                   <th className="py-3 px-3 font-medium">Status</th>
-                  <th className="py-3 px-3 font-medium">Version</th>
+                  <th className="py-3 px-3 font-medium">Node Bridge</th>
                   <th className="py-3 px-3 font-medium text-right">Players</th>
                   <th className="py-3 px-3 font-medium text-right">Latency</th>
                   <th className="py-3 px-5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
-                {backends.map((node) => (
-                  <tr key={node.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/25 transition-colors">
-                    <td className="py-3.5 px-5">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{node.name}</div>
-                      <div className="text-xs text-slate-500 truncate max-w-[200px]">
-                        {node.lastError ? node.lastError : node.motd || 'No MOTD'}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
-                      {node.host}:{node.port}
-                    </td>
-                    <td className="py-3.5 px-3">
-                      <span
-                        className={`text-xs font-medium ${
-                          node.status === 'online'
-                            ? 'text-emerald-600 dark:text-emerald-400'
+                {backends.map((node) => {
+                  const isPairingOpen = pairingNodeId === node.id;
+                  const nodeBridgeConnected = Boolean(node.nodeBridge?.connected);
+                  return (
+                    <tr
+                      key={node.id}
+                      className={`transition-colors ${
+                        isPairingOpen
+                          ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/25'
+                      }`}
+                    >
+                      <td className="py-3.5 px-5">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {node.name}
+                        </div>
+                        <div className="text-xs text-slate-500 truncate max-w-[200px]">
+                          {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
+                        {node.host}:{node.port}
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <span
+                          className={`text-xs font-medium ${
+                            node.status === 'online'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : node.status === 'degraded'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {node.status === 'online'
+                            ? 'Online'
                             : node.status === 'degraded'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {node.status === 'online' ? 'Online' : node.status === 'degraded' ? 'Degraded' : 'Offline'}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-3 text-xs text-slate-700 dark:text-slate-300">{node.version}</td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                      {node.onlinePlayers} / {node.maxPlayers}
-                    </td>
-                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                      {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
-                    </td>
-                    <td className="py-3.5 px-5 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handlePing(node.id)}
-                          disabled={busyId === node.id}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
+                            ? 'Degraded'
+                            : 'Offline'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <div
+                          className={`text-xs font-medium ${
+                            nodeBridgeConnected
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 ${busyId === node.id ? 'animate-spin' : ''}`} />
-                          Ping
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveNode(node.id)}
-                          aria-label={`Remove ${node.name}`}
-                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {nodeBridgeConnected ? 'Streaming Live' : 'Awaiting Node'}
+                        </div>
+                        {node.nodeBridge?.serverSoftware && (
+                          <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                            {node.nodeBridge.serverSoftware}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {node.onlinePlayers} / {node.maxPlayers}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openPairingFor(node.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isPairingOpen
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            Node Bridge
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePing(node.id)}
+                            disabled={busyId === node.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${busyId === node.id ? 'animate-spin' : ''}`}
+                            />
+                            Ping
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveNode(node.id)}
+                            aria-label={`Remove ${node.name}`}
+                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Node Bridge Pairing Panel */}
+      {pairingNode && (
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Node Bridge Setup · <span className="font-mono">{pairingNode.name}</span>
+                </h2>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Install <span className="font-mono">VelocityManagerNodeBridge</span> on this Paper, Spigot, Purpur, or Folia server so it connects outbound over WireGuard or LAN to stream full live console logs and run commands from the Console tab.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-4 shrink-0">
+              <div className="text-right">
+                <div className="inline-flex items-center gap-2 text-xs font-medium">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      pairingNode.nodeBridge?.connected ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span
+                    className={
+                      pairingNode.nodeBridge?.connected
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }
+                  >
+                    {pairingNode.nodeBridge?.connected
+                      ? 'Node Bridge Connected'
+                      : 'Awaiting Node Connection'}
+                  </span>
+                </div>
+                {pairingNode.nodeBridge?.connected && pairingNode.nodeBridge.serverSoftware && (
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    {pairingNode.nodeBridge.serverSoftware}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openPairingFor(pairingNode.id)}
+                aria-label="Close pairing panel"
+                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {pairingFeedback && (
+            <div
+              className={`px-4 py-2.5 rounded-lg border text-xs ${
+                pairingFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              {pairingFeedback.text}
+            </div>
+          )}
+
+          {/* Endpoint URL & Scoped Secret Token */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Node Bridge WebSocket URL
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText(effectiveBridgeUrl, 'url')}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+                >
+                  {copiedField === 'url' ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy URL
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="text-xs font-mono text-slate-900 dark:text-slate-100 break-all">
+                {effectiveBridgeUrl}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  <KeyRound className="w-3 h-3" />
+                  Node Secret Token
+                </span>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={revealingToken}
+                    onClick={handleToggleRevealToken}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    {revealedToken ? (
+                      <>
+                        <EyeOff className="w-3 h-3" />
+                        Hide
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3 h-3" />
+                        Reveal
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revealingToken}
+                    onClick={handleCopyToken}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+                  >
+                    {copiedField === 'token' ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRotateToken((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Rotate
+                  </button>
+                </div>
+              </div>
+              <div className="text-xs font-mono text-slate-900 dark:text-slate-100 break-all">
+                {revealedToken ?? pairingNode.nodeBridge?.tokenMasked ?? 'Configured on server'}
+              </div>
+            </div>
+          </div>
+
+          {confirmRotateToken && (
+            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Rotating this token immediately disconnects <span className="font-mono">{pairingNode.name}</span> until you update <span className="font-mono">plugins/VelocityManagerNodeBridge/config.yml</span>.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRotateToken(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rotatingToken}
+                  onClick={handleRotateToken}
+                  className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-md cursor-pointer"
+                >
+                  {rotatingToken ? 'Rotating...' : 'Confirm Rotate'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Downloads & Installation Steps */}
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={downloadingAsset !== null}
+              onClick={() =>
+                handleDownload('bundle', `velocitymanager-node-bridge-${pairingNode.id}.zip`)
+              }
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingAsset === 'bundle'
+                ? 'Packaging...'
+                : 'Download Node Bridge Kit (.zip)'}
+            </button>
+
+            <button
+              type="button"
+              disabled={downloadingAsset !== null}
+              onClick={() => handleDownload('config', `config-${pairingNode.id}.yml`)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+              {downloadingAsset === 'config' ? 'Downloading...' : 'Download config.yml'}
+            </button>
+
+            {hasPrebuiltNodeJar && (
+              <button
+                type="button"
+                disabled={downloadingAsset !== null}
+                onClick={() => handleDownload('jar', 'velocitymanager-node-bridge.jar')}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingAsset === 'jar' ? 'Downloading...' : 'Download Plugin JAR'}
+              </button>
+            )}
+          </div>
+
+          <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+            <p className="font-medium text-slate-800 dark:text-slate-200">
+              Quick setup on {pairingNode.name}:
+            </p>
+            <p>
+              1. Extract the downloaded kit and run <span className="font-mono">mvn clean package</span> (Java 17+) to build <span className="font-mono">target/velocitymanager-node-bridge.jar</span> (or copy the prebuilt JAR if included).
+            </p>
+            <p>
+              2. Place the JAR in <span className="font-mono">plugins/</span> and copy the pre-filled <span className="font-mono">config.yml</span> to <span className="font-mono">plugins/VelocityManagerNodeBridge/config.yml</span>. Ensure the URL uses your VelocityManager WireGuard or LAN address.
+            </p>
+            <p>
+              3. Restart {pairingNode.name}. Live console logs and command execution will activate immediately inside the <span className="font-medium">Console</span> tab.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

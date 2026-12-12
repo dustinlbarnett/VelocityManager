@@ -110,6 +110,11 @@ export default function App() {
     uninstallPlugin,
     sendConsoleCommand,
     clearConsoleLogs,
+    sendNodeConsoleCommand,
+    clearNodeConsoleLogs,
+    revealNodeBridgeToken,
+    rotateNodeBridgeToken,
+    downloadNodeBridgeAsset,
     checkAllUpdates,
     reloadProxy,
     shutdownProxy,
@@ -128,6 +133,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [pairingNodeId, setPairingNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [probingNow, setProbingNow] = useState(false);
 
@@ -436,9 +442,16 @@ export default function App() {
             <BackendNodesPanel
               backends={state.backends}
               bridgeConnected={state.bridge.connected}
+              nodeBridgeUrl={state.nodeBridgeUrl}
+              hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
+              initialPairingNodeId={pairingNodeId}
+              onClearInitialPairingNode={() => setPairingNodeId(null)}
               onAddNode={addBackendNode}
               onPingNode={pingBackendNode}
               onRemoveNode={removeBackendNode}
+              onRevealNodeToken={revealNodeBridgeToken}
+              onRotateNodeToken={rotateNodeBridgeToken}
+              onDownloadNodeBridgeAsset={downloadNodeBridgeAsset}
             />
           ) : activeTab === 'players' ? (
             <PlayersPanel
@@ -465,11 +478,19 @@ export default function App() {
           ) : activeTab === 'terminal' ? (
             <TerminalPanel
               logs={state.logs}
+              nodeLogs={state.nodeLogs}
+              backends={state.backends}
               status={state.status}
               proxyName={state.config.name}
               bridgeConnected={state.bridge.connected}
               onRunCommand={sendConsoleCommand}
               onClearLogs={clearConsoleLogs}
+              onRunNodeCommand={sendNodeConsoleCommand}
+              onClearNodeLogs={clearNodeConsoleLogs}
+              onOpenNodePairing={(nodeId) => {
+                setPairingNodeId(nodeId);
+                setActiveTab('nodes');
+              }}
             />
           ) : activeTab === 'toml' ? (
             <VelocityTomlPanel

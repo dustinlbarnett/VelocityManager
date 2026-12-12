@@ -7,6 +7,7 @@ import type {
   ConsoleLogLevel,
   InstalledPlugin,
   LatencyPoint,
+  NodeBridgeStatus,
   PlayersDelta,
   PluginsDelta,
   ProxyConfig,
@@ -23,6 +24,7 @@ import type {
   BridgeRpcResponse,
   BridgeSnapshotPayload,
 } from './bridgeManager.ts';
+import type { NodeRpcResponse } from './nodeBridgeManager.ts';
 import type {
   PersistedAppConfig,
   PersistedBackendConfig,
@@ -37,6 +39,11 @@ function round1(val: number): number {
 function makeFallbackId(name: string): string {
   const hash = crypto.createHash('md5').update(name).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
+}
+
+function sanitizeLogText(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trimEnd();
 }
 
 function diffObjectFields<T extends object>(prev: T, next: T): Partial<T> | undefined {
@@ -99,6 +106,7 @@ export class VelocityTelemetryEngine {
   private plugins: InstalledPlugin[] = [];
   private events: ServerEvent[] = [];
   private logs: ConsoleLogEntry[] = [];
+  private nodeLogs = new Map<string, ConsoleLogEntry[]>();
   private latencyHistory: LatencyPoint[] = [];
   private velocityUpdate: VelocityUpdateStatus = {
     currentVersion: '',
@@ -120,6 +128,8 @@ export class VelocityTelemetryEngine {
     remoteServerCount: 0,
     remotePlugins: [],
   };
+  private nodeBridgeUrl = '';
+  private hasPrebuiltNodeJar = false;
 
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();
@@ -456,7 +466,93 @@ export class VelocityTelemetryEngine {
     return Math.max(0, Math.floor((now - this.onlineSince) / 1000));
   }
 
+  public setNodeBridgeMeta(nodeBridgeUrl: string, hasPrebuiltNodeJar: boolean): void {
+    this.nodeBridgeUrl = nodeBridgeUrl;
+    this.hasPrebuiltNodeJar = hasPrebuiltNodeJar;
+  }
+
+  public addNodeLog(
+    nodeId: string,
+    level: ConsoleLogLevel,
+    source: string,
+    message: string,
+    timestamp = Date.now()
+  ): ConsoleLogEntry {
+    const cleanSource = sanitizeLogText(source).slice(0, 32) || 'Server';
+    const cleanMessage = sanitizeLogText(message).slice(0, 2000);
+    const entry: ConsoleLogEntry = {
+      id: crypto.randomUUID(),
+      timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now(),
+      level,
+      source: cleanSource,
+      message: cleanMessage,
+    };
+    const prev = this.nodeLogs.get(nodeId) ?? [];
+    this.nodeLogs.set(nodeId, [...prev, entry].slice(-250));
+    return entry;
+  }
+
+  public clearNodeLogs(nodeId: string): ConsoleLogEntry {
+    this.nodeLogs.set(nodeId, []);
+    return this.addNodeLog(nodeId, 'INFO', 'Console', 'Backend console log buffer cleared');
+  }
+
+  public setNodeBridgeStatus(
+    nodeId: string,
+    status: NodeBridgeStatus
+  ): { messages: WsServerMessage[] } {
+    const idx = this.backends.findIndex((b) => b.id === nodeId);
+    if (idx === -1) return { messages: [] };
+    const prev = this.backends[idx];
+    const wasConnected = Boolean(prev.nodeBridge?.connected);
+    const updated: BackendServer = {
+      ...prev,
+      nodeBridge: { ...status },
+    };
+    this.replaceBackendAt(idx, updated);
+
+    const messages: WsServerMessage[] = [
+      {
+        type: 'node:bridge:updated',
+        payload: { nodeId, status: { ...status } },
+      },
+      {
+        type: 'backends:delta',
+        payload: { updated: [{ id: nodeId, nodeBridge: { ...status } }] },
+      },
+    ];
+
+    if (wasConnected !== status.connected) {
+      const logEntry = this.addNodeLog(
+        nodeId,
+        status.connected ? 'INFO' : 'WARN',
+        'NodeBridge',
+        status.connected
+          ? `Node Bridge connected (${status.serverSoftware || prev.name}) — streaming live console logs`
+          : 'Node Bridge disconnected — live console streaming paused until server reconnects'
+      );
+      messages.push({ type: 'node:log:new', payload: { nodeId, entry: logEntry } });
+
+      const evt = this.addEvent(
+        'node',
+        status.connected ? 'success' : 'warning',
+        status.connected
+          ? `Node Bridge connected for ${prev.name} (${status.serverSoftware || 'live console active'})`
+          : `Node Bridge disconnected for ${prev.name}`
+      );
+      messages.push({ type: 'event:new', payload: evt });
+      const latestLog = this.getLatestLog();
+      if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
+    }
+
+    return { messages };
+  }
+
   public getState(): VelocityDashboardState {
+    const nodeLogsRecord: Record<string, ConsoleLogEntry[]> = {};
+    for (const [nodeId, entries] of this.nodeLogs.entries()) {
+      nodeLogsRecord[nodeId] = [...entries];
+    }
     return {
       config: { ...this.config },
       status: this.status,
@@ -466,11 +562,15 @@ export class VelocityTelemetryEngine {
       lastProbeError: this.lastProbeError,
       metrics: { ...this.metrics },
       latencyHistory: [...this.latencyHistory],
-      backends: this.backends.map((b) => ({ ...b })),
+      backends: this.backends.map((b) => ({
+        ...b,
+        ...(b.nodeBridge ? { nodeBridge: { ...b.nodeBridge } } : {}),
+      })),
       players: this.players.map((p) => ({ ...p })),
       plugins: this.plugins.map((p) => ({ ...p })),
       events: [...this.events],
       logs: [...this.logs],
+      nodeLogs: nodeLogsRecord,
       velocityUpdate: {
         ...this.velocityUpdate,
         currentVersion: this.config.version,
@@ -479,6 +579,8 @@ export class VelocityTelemetryEngine {
         ...this.bridge,
         remotePlugins: [...this.bridge.remotePlugins],
       },
+      nodeBridgeUrl: this.nodeBridgeUrl,
+      hasPrebuiltNodeJar: this.hasPrebuiltNodeJar,
     };
   }
 
@@ -940,6 +1042,7 @@ export class VelocityTelemetryEngine {
     this.backends = this.backends.filter((b) => b.id !== id);
     this.backendById.delete(target.id);
     this.backendByName.delete(target.name);
+    this.nodeLogs.delete(target.id);
 
     const evt = this.addEvent('node', 'warning', `Removed backend node ${target.name} from monitoring`);
     const messages: WsServerMessage[] = [
@@ -1364,5 +1467,64 @@ export class VelocityTelemetryEngine {
     );
     collectNewEventsAndLogs([]);
     return { outputLogs, incrementalMessages };
+  }
+
+  public async executeNodeCommand(
+    nodeId: string,
+    rawInput: string,
+    nodeExecutor: (command: string) => Promise<NodeRpcResponse>
+  ): Promise<{
+    outputLogs: ConsoleLogEntry[];
+    clearRequested?: boolean;
+    clearInitialLog?: ConsoleLogEntry;
+    incrementalMessages: WsServerMessage[];
+  }> {
+    const target = this.backendById.get(nodeId);
+    if (!target) {
+      throw new Error('Backend server not found');
+    }
+
+    const trimmed = rawInput.replace(/[\r\n\0]/g, ' ').trim().slice(0, 500);
+    if (!trimmed) {
+      throw new Error('Command cannot be empty');
+    }
+
+    const normalized = trimmed.startsWith('/') ? trimmed.slice(1).trim() : trimmed;
+    const cmd = (normalized.split(/\s+/)[0] || '').toLowerCase();
+    const outputLogs: ConsoleLogEntry[] = [];
+    const incrementalMessages: WsServerMessage[] = [];
+
+    const emitNode = (level: ConsoleLogLevel, source: string, message: string) => {
+      const entry = this.addNodeLog(nodeId, level, source, message);
+      outputLogs.push(entry);
+      incrementalMessages.push({ type: 'node:log:new', payload: { nodeId, entry } });
+    };
+
+    emitNode('CMD', 'Console', `> ${normalized}`);
+
+    if (cmd === 'clear' || cmd === 'cls') {
+      const initialLog = this.clearNodeLogs(nodeId);
+      return {
+        outputLogs: [initialLog],
+        clearRequested: true,
+        clearInitialLog: initialLog,
+        incrementalMessages: [{ type: 'node:logs:cleared', payload: { nodeId, initialLog } }],
+      };
+    }
+
+    try {
+      const res = await nodeExecutor(normalized);
+      if (!res.ok) {
+        emitNode('WARN', target.name, res.message || `Command rejected: ${normalized}`);
+      }
+      return { outputLogs, incrementalMessages };
+    } catch (err) {
+      emitNode(
+        'ERROR',
+        'NodeBridge',
+        err instanceof Error ? err.message : 'Failed to execute command via Node Bridge'
+      );
+      return { outputLogs, incrementalMessages };
+    }
   }
 }

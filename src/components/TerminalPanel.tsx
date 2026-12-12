@@ -1,14 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownLeft, Search, Trash2 } from 'lucide-react';
-import type { ConsoleLogEntry, ConsoleLogLevel, ProxyStatus } from '../types/velocity';
+import { CornerDownLeft, Link2, Search, Server, ShieldCheck, Trash2 } from 'lucide-react';
+import type {
+  BackendServer,
+  ConsoleLogEntry,
+  ConsoleLogLevel,
+  ProxyStatus,
+} from '../types/velocity';
 
 interface TerminalPanelProps {
   logs: ConsoleLogEntry[];
+  nodeLogs: Record<string, ConsoleLogEntry[]>;
+  backends: BackendServer[];
   status: ProxyStatus;
   proxyName: string;
   bridgeConnected: boolean;
   onRunCommand: (command: string) => Promise<unknown>;
   onClearLogs: () => Promise<unknown>;
+  onRunNodeCommand: (nodeId: string, command: string) => Promise<unknown>;
+  onClearNodeLogs: (nodeId: string) => Promise<unknown>;
+  onOpenNodePairing: (nodeId: string) => void;
 }
 
 const LOCAL_QUICK_COMMANDS = [
@@ -29,15 +39,29 @@ const BRIDGE_QUICK_COMMANDS = [
   'clear',
 ];
 
+const NODE_QUICK_COMMANDS = [
+  'list',
+  'tps',
+  'version',
+  'whitelist list',
+  'save-all',
+  'clear',
+];
+
 export function TerminalPanel({
   logs,
+  nodeLogs,
+  backends,
   status,
   proxyName,
   bridgeConnected,
   onRunCommand,
   onClearLogs,
+  onRunNodeCommand,
+  onClearNodeLogs,
+  onOpenNodePairing,
 }: TerminalPanelProps) {
-  const quickCommands = bridgeConnected ? BRIDGE_QUICK_COMMANDS : LOCAL_QUICK_COMMANDS;
+  const [selectedTargetId, setSelectedTargetId] = useState<string>('proxy');
   const [commandInput, setCommandInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
@@ -49,9 +73,33 @@ export function TerminalPanel({
   const logViewportRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    if (selectedTargetId !== 'proxy' && !backends.some((b) => b.id === selectedTargetId)) {
+      setSelectedTargetId('proxy');
+    }
+  }, [backends, selectedTargetId]);
+
+  const selectedBackend = useMemo(
+    () => (selectedTargetId === 'proxy' ? null : backends.find((b) => b.id === selectedTargetId) ?? null),
+    [backends, selectedTargetId]
+  );
+
+  const isProxyTarget = selectedBackend === null;
+  const activeNodeConnected = Boolean(selectedBackend?.nodeBridge?.connected);
+  const activeLogs = useMemo(
+    () => (selectedBackend ? nodeLogs[selectedBackend.id] ?? [] : logs),
+    [selectedBackend, nodeLogs, logs]
+  );
+
+  const quickCommands = isProxyTarget
+    ? bridgeConnected
+      ? BRIDGE_QUICK_COMMANDS
+      : LOCAL_QUICK_COMMANDS
+    : NODE_QUICK_COMMANDS;
+
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return logs.filter((entry) => {
+    return activeLogs.filter((entry) => {
       if (levelFilter !== 'ALL' && entry.level !== levelFilter) return false;
       if (!q) return true;
       return (
@@ -60,19 +108,23 @@ export function TerminalPanel({
         entry.level.toLowerCase().includes(q)
       );
     });
-  }, [logs, levelFilter, search]);
+  }, [activeLogs, levelFilter, search]);
 
   useEffect(() => {
     if (!followOutput || !logViewportRef.current) return;
     logViewportRef.current.scrollTop = logViewportRef.current.scrollHeight;
-  }, [filteredLogs, followOutput]);
+  }, [filteredLogs, followOutput, selectedTargetId]);
 
   const execute = async (cmdText: string) => {
     const trimmed = cmdText.trim();
     if (!trimmed || submitting) return;
     setSubmitting(true);
     try {
-      await onRunCommand(trimmed);
+      if (selectedBackend) {
+        await onRunNodeCommand(selectedBackend.id, trimmed);
+      } else {
+        await onRunCommand(trimmed);
+      }
       setHistory((prev) => [trimmed, ...prev.filter((c) => c !== trimmed)].slice(0, 40));
       setHistoryIdx(-1);
       setCommandInput('');
@@ -85,6 +137,14 @@ export function TerminalPanel({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     execute(commandInput);
+  };
+
+  const handleClear = async () => {
+    if (selectedBackend) {
+      await onClearNodeLogs(selectedBackend.id);
+    } else {
+      await onClearLogs();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -128,41 +188,172 @@ export function TerminalPanel({
     }
   };
 
+  const targetOnlineLabel = isProxyTarget
+    ? status
+    : activeNodeConnected
+    ? 'Bridge Online'
+    : 'Bridge Offline';
+
+  const canSendNodeCommand = isProxyTarget || activeNodeConnected;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Velocity Server Console</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            {selectedBackend ? `${selectedBackend.name} Server Console` : 'Velocity Server Console'}
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            {bridgeConnected
-              ? 'Connected directly to '
-              : 'Local diagnostics for '}
-            <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>
-            {bridgeConnected
-              ? ' via Management Bridge — run any Velocity command.'
-              : ' (pair Management Bridge under Server & Bridge to execute live Velocity console commands).'}
+            {selectedBackend ? (
+              activeNodeConnected ? (
+                <>
+                  Streaming live logs from{' '}
+                  <span className="font-mono text-slate-800 dark:text-slate-300">
+                    {selectedBackend.host}:{selectedBackend.port}
+                  </span>
+                  {selectedBackend.nodeBridge?.serverSoftware
+                    ? ` (${selectedBackend.nodeBridge.serverSoftware})`
+                    : ''}
+                  {' '}— run any server console command.
+                </>
+              ) : (
+                <>
+                  Node Bridge is offline for{' '}
+                  <span className="font-mono text-slate-800 dark:text-slate-300">
+                    {selectedBackend.name}
+                  </span>{' '}
+                  ({selectedBackend.host}:{selectedBackend.port}). Pair VelocityManagerNodeBridge to stream live logs and run commands.
+                </>
+              )
+            ) : (
+              <>
+                {bridgeConnected ? 'Connected directly to ' : 'Local diagnostics for '}
+                <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>
+                {bridgeConnected
+                  ? ' via Management Bridge — run any Velocity command.'
+                  : ' (pair Management Bridge under Server & Bridge to execute live Velocity console commands).'}
+              </>
+            )}
           </p>
         </div>
 
         <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
           <span>
-            State:{' '}
+            {isProxyTarget ? 'State: ' : 'Node: '}
             <span
               className={
-                status === 'online'
+                (isProxyTarget ? status === 'online' : activeNodeConnected)
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : status === 'pending' || status === 'paused'
+                  : isProxyTarget && (status === 'pending' || status === 'paused')
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-rose-600 dark:text-rose-400'
               }
             >
-              {status}
+              {targetOnlineLabel}
             </span>
           </span>
           <span>·</span>
-          <span>{logs.length} lines</span>
+          <span>{activeLogs.length} lines</span>
         </div>
       </div>
+
+      {/* Server Selector Bar */}
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Console target server selector"
+          className="flex items-center gap-1.5 overflow-x-auto max-w-full"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isProxyTarget}
+            onClick={() => setSelectedTargetId('proxy')}
+            className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isProxyTarget
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>{proxyName} (Proxy)</span>
+            <span
+              className={`text-[11px] font-mono ${
+                isProxyTarget
+                  ? 'text-emerald-100'
+                  : bridgeConnected
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-500'
+              }`}
+            >
+              · {bridgeConnected ? 'Live' : 'Local'}
+            </span>
+          </button>
+
+          {backends.map((node) => {
+            const selected = selectedTargetId === node.id;
+            const nodeConnected = Boolean(node.nodeBridge?.connected);
+            return (
+              <button
+                key={node.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setSelectedTargetId(node.id)}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selected
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <Server className="w-3.5 h-3.5 shrink-0" />
+                <span>{node.name}</span>
+                <span
+                  className={`text-[11px] font-mono ${
+                    selected
+                      ? 'text-emerald-100'
+                      : nodeConnected
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  · {nodeConnected ? 'Live' : 'Offline'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {backends.length > 0 && (
+          <div className="hidden xl:flex items-center gap-2 px-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+            <span>{backends.filter((b) => b.nodeBridge?.connected).length}</span>
+            <span>/</span>
+            <span>{backends.length}</span>
+            <span>nodes streaming</span>
+          </div>
+        )}
+      </div>
+
+      {/* Actionable Pairing Notice when Backend Node Bridge is Offline */}
+      {selectedBackend && !activeNodeConnected && (
+        <div className="bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200 min-w-0 flex-1">
+            <Link2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              To view live console messages and run commands on{' '}
+              <span className="font-mono font-semibold">{selectedBackend.name}</span>, install{' '}
+              <span className="font-mono">VelocityManagerNodeBridge</span> on that server with its unique node token over WireGuard or LAN.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenNodePairing(selectedBackend.id)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Configure Node Bridge
+          </button>
+        </div>
+      )}
 
       {/* Filter & Controls Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -211,7 +402,7 @@ export function TerminalPanel({
 
           <button
             type="button"
-            onClick={() => onClearLogs()}
+            onClick={() => void handleClear()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -227,8 +418,19 @@ export function TerminalPanel({
           className="h-[430px] overflow-y-auto p-4 font-mono text-xs leading-6 space-y-0.5 select-text"
         >
           {filteredLogs.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-slate-500">
-              No console log entries match the active filter.
+            <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-slate-500 px-6">
+              {selectedBackend && !activeNodeConnected ? (
+                <>
+                  <p className="text-slate-700 dark:text-slate-300 font-sans text-sm font-medium">
+                    No live logs received from {selectedBackend.name} yet
+                  </p>
+                  <p className="font-sans text-xs text-slate-500 max-w-md">
+                    Velocity only forwards player traffic and cannot read backend console output directly. Install the Node Bridge plugin on {selectedBackend.name} to stream console logs here.
+                  </p>
+                </>
+              ) : (
+                <span>No console log entries match the active filter.</span>
+              )}
             </div>
           ) : (
             filteredLogs.map((entry) => (
@@ -268,9 +470,9 @@ export function TerminalPanel({
             <button
               key={cmd}
               type="button"
-              disabled={submitting}
+              disabled={submitting || (!canSendNodeCommand && cmd !== 'clear')}
               onClick={() => execute(cmd)}
-              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0A0E17] hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0A0E17] hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {cmd}
             </button>
@@ -282,23 +484,30 @@ export function TerminalPanel({
           onSubmit={handleSubmit}
           className="px-4 py-3 bg-white dark:bg-[#111724] border-t border-slate-200 dark:border-slate-800 flex items-center gap-3"
         >
-          <span className="font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400 select-none">&gt;</span>
+          <span className="font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400 select-none">
+            &gt;
+          </span>
           <input
             ref={inputRef}
             type="text"
             value={commandInput}
+            disabled={!canSendNodeCommand}
             onChange={(e) => setCommandInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
-              bridgeConnected
+              selectedBackend
+                ? activeNodeConnected
+                  ? `Execute any server command on ${selectedBackend.name} (e.g. "list", "tps", "say Hello")`
+                  : `Pair VelocityManagerNodeBridge on ${selectedBackend.name} under Backend Servers to run commands`
+                : bridgeConnected
                 ? 'Execute any Velocity server command (e.g. "velocity reload", "glist", "send <player> <server>")'
                 : 'Enter local diagnostic command (e.g. "help", "ping", "velocity info") — pair Bridge for full console'
             }
-            className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+            className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
           />
           <button
             type="submit"
-            disabled={!commandInput.trim() || submitting}
+            disabled={!commandInput.trim() || submitting || !canSendNodeCommand}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <CornerDownLeft className="w-3.5 h-3.5" />
