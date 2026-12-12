@@ -19,6 +19,7 @@ export interface NodeHeartbeatPayload {
 export interface NodeRpcResponse {
   ok: boolean;
   message?: string;
+  data?: Record<string, unknown>;
 }
 
 interface NodeBridgeSocket extends WebSocket {
@@ -178,6 +179,7 @@ export class BackendNodeBridgeManager {
             id?: string;
             ok?: boolean;
             message?: string;
+            data?: Record<string, unknown>;
             payload?: unknown;
           };
 
@@ -254,6 +256,7 @@ export class BackendNodeBridgeManager {
               pending.resolve({
                 ok: Boolean(msg.ok),
                 message: typeof msg.message === 'string' ? msg.message : undefined,
+                data: msg.data && typeof msg.data === 'object' ? msg.data : undefined,
               });
             }
             return;

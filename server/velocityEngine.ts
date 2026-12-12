@@ -25,11 +25,15 @@ import type {
   BridgeSnapshotPayload,
 } from './bridgeManager.ts';
 import type { NodeRpcResponse } from './nodeBridgeManager.ts';
-import type {
-  PersistedAppConfig,
-  PersistedBackendConfig,
-  PersistedProxyConfig,
+import {
+  DEFAULT_TELEMETRY_STORAGE,
+  normalizeTelemetryStorage,
+  type PersistedAppConfig,
+  type PersistedBackendConfig,
+  type PersistedProxyConfig,
+  type PersistedTelemetryStorageConfig,
 } from './configStore.ts';
+import type { LatencySampleInput } from './statsDb.ts';
 import { pingMinecraftServer, validateTargetHost } from './mcPing.ts';
 
 function round1(val: number): number {
@@ -155,7 +159,9 @@ export class VelocityTelemetryEngine {
   };
 
   private lastPlayersSyncAt = 0;
+  private bridgeRosterHydrated = false;
   private configured = false;
+  private telemetryStorage: PersistedTelemetryStorageConfig = { ...DEFAULT_TELEMETRY_STORAGE };
 
   private static readonly MIN_PROXY_PROBE_INTERVAL_MS = 5_000;
   private static readonly MAX_PROXY_PROBE_INTERVAL_MS = 30_000;
@@ -165,6 +171,7 @@ export class VelocityTelemetryEngine {
   constructor(initialPlugins: InstalledPlugin[] = [], initialConfig?: PersistedAppConfig | null) {
     this.plugins = initialPlugins;
     if (initialConfig) {
+      this.telemetryStorage = normalizeTelemetryStorage(initialConfig.telemetryStorage);
       this.configured = true;
       this.config = {
         name: initialConfig.proxy.name || 'velocity-proxy',
@@ -299,6 +306,7 @@ export class VelocityTelemetryEngine {
       this.lastProbeError = null;
       this.latencyHistory = [];
       this.players = [];
+      this.bridgeRosterHydrated = false;
       this.rebuildPlayerIndexes();
       this.lastRtt = null;
       this.percentilesDirty = true;
@@ -393,6 +401,19 @@ export class VelocityTelemetryEngine {
     if (!evicted || evicted.avgMs !== point.avgMs) {
       this.percentilesDirty = true;
     }
+  }
+
+  public setTelemetryStorageConfig(config: PersistedTelemetryStorageConfig): void {
+    this.telemetryStorage = normalizeTelemetryStorage(config);
+  }
+
+  public getTelemetryStorageConfig(): PersistedTelemetryStorageConfig {
+    return { ...this.telemetryStorage };
+  }
+
+  public hydrateLatencyHistory(points: LatencyPoint[]): void {
+    this.latencyHistory = points.slice(-60);
+    this.percentilesDirty = true;
   }
 
   public addLog(level: ConsoleLogLevel, source: string, message: string): ConsoleLogEntry {
@@ -581,6 +602,7 @@ export class VelocityTelemetryEngine {
       },
       nodeBridgeUrl: this.nodeBridgeUrl,
       hasPrebuiltNodeJar: this.hasPrebuiltNodeJar,
+      telemetryStorage: { ...this.telemetryStorage },
     };
   }
 
@@ -607,11 +629,14 @@ export class VelocityTelemetryEngine {
         },
       });
     }
-    if (wasConnected && !next.connected && this.players.length > 0) {
-      const removed = this.players.map((p) => p.uuid);
-      this.players = [];
-      this.rebuildPlayerIndexes();
-      messages.push({ type: 'players:delta', payload: { removed } });
+    if (wasConnected && !next.connected) {
+      this.bridgeRosterHydrated = false;
+      if (this.players.length > 0) {
+        const removed = this.players.map((p) => p.uuid);
+        this.players = [];
+        this.rebuildPlayerIndexes();
+        messages.push({ type: 'players:delta', payload: { removed } });
+      }
     }
     if (wasConnected !== next.connected) {
       const evt = this.addEvent(
@@ -693,9 +718,11 @@ export class VelocityTelemetryEngine {
     }
 
     const removed: string[] = [];
+    const removedPlayers: ConnectedPlayer[] = [];
     for (const existing of this.players) {
       if (!seen.has(existing.uuid)) {
         removed.push(existing.uuid);
+        removedPlayers.push(existing);
         rosterMutated = true;
       }
     }
@@ -710,6 +737,41 @@ export class VelocityTelemetryEngine {
       if (updated.length > 0) delta.updated = updated;
       if (removed.length > 0) delta.removed = removed;
       messages.push({ type: 'players:delta', payload: delta });
+    }
+
+    const emitPlayerEvent = (severity: 'info' | 'success', message: string) => {
+      const evt = this.addEvent('player', severity, message);
+      messages.push({ type: 'event:new', payload: evt });
+      const latestLog = this.getLatestLog();
+      if (latestLog) {
+        messages.push({ type: 'log:new', payload: latestLog });
+      }
+    };
+
+    if (!this.bridgeRosterHydrated) {
+      this.bridgeRosterHydrated = true;
+      if (added.length > 0) {
+        emitPlayerEvent(
+          'info',
+          `Synced ${added.length} active player${added.length === 1 ? '' : 's'} on ${this.config.name}`
+        );
+      }
+    } else {
+      if (added.length > 10) {
+        emitPlayerEvent('success', `${added.length} players joined ${this.config.name}`);
+      } else {
+        for (const player of added) {
+          emitPlayerEvent('success', `${player.username} joined (${player.server})`);
+        }
+      }
+
+      if (removedPlayers.length > 10) {
+        emitPlayerEvent('info', `${removedPlayers.length} players left ${this.config.name}`);
+      } else {
+        for (const player of removedPlayers) {
+          emitPlayerEvent('info', `${player.username} left (${player.server})`);
+        }
+      }
     }
 
     const nextCount =
@@ -866,6 +928,7 @@ export class VelocityTelemetryEngine {
     if (paused) {
       this.onlineSince = null;
       this.players = [];
+      this.bridgeRosterHydrated = false;
       this.rebuildPlayerIndexes();
     }
 
@@ -947,6 +1010,7 @@ export class VelocityTelemetryEngine {
       this.lastProbeError = null;
       this.latencyHistory = [];
       this.players = [];
+      this.bridgeRosterHydrated = false;
       this.rebuildPlayerIndexes();
       this.lastRtt = null;
       this.percentilesDirty = true;
@@ -986,7 +1050,11 @@ export class VelocityTelemetryEngine {
     host: string;
     port: number;
     maxPlayers?: number;
-  }): Promise<{ node: BackendServer; messages: WsServerMessage[] }> {
+  }): Promise<{
+    node: BackendServer;
+    messages: WsServerMessage[];
+    latencySample?: LatencySampleInput;
+  }> {
     const cleanName = input.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-').slice(0, 32);
     if (!cleanName) throw new Error('Backend server name is required');
     if (this.backendByName.has(cleanName)) {
@@ -997,19 +1065,25 @@ export class VelocityTelemetryEngine {
     await validateTargetHost(input.host, port);
 
     const probe = await pingMinecraftServer(input.host.trim(), port);
+    const checkedAt = Date.now();
+    const status: BackendServer['status'] = probe.online
+      ? probe.latencyMs > 120
+        ? 'degraded'
+        : 'online'
+      : 'offline';
     const node: BackendServer = {
       id: cleanName,
       name: cleanName,
       host: input.host.trim(),
       port,
-      status: probe.online ? (probe.latencyMs > 120 ? 'degraded' : 'online') : 'offline',
+      status,
       onlinePlayers: probe.onlinePlayers,
       maxPlayers: probe.maxPlayers || Math.min(Math.max(Number(input.maxPlayers || 0), 0), 10000),
       latencyMs: probe.latencyMs,
       protocol: probe.protocol,
       version: probe.online ? probe.version : 'Unreachable',
       motd: probe.motd || '',
-      lastCheckedAt: Date.now(),
+      lastCheckedAt: checkedAt,
       lastError: probe.error,
     };
 
@@ -1032,7 +1106,18 @@ export class VelocityTelemetryEngine {
     const latestLog = this.getLatestLog();
     if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
 
-    return { node: { ...node }, messages };
+    const latencySample: LatencySampleInput | undefined = probe.online
+      ? {
+          serverId: node.id,
+          serverType: 'minecraft',
+          timestamp: checkedAt,
+          latencyMs: node.latencyMs,
+          onlinePlayers: node.onlinePlayers,
+          status: node.status,
+        }
+      : undefined;
+
+    return { node: { ...node }, messages, latencySample };
   }
 
   public removeBackendServer(id: string): { messages: WsServerMessage[] } {
@@ -1058,12 +1143,14 @@ export class VelocityTelemetryEngine {
   public async pingBackendServer(id: string): Promise<{
     node: BackendServer;
     messages: WsServerMessage[];
+    latencySample?: LatencySampleInput;
   }> {
     const idx = this.backends.findIndex((b) => b.id === id);
     if (idx === -1) throw new Error('Backend node not found');
     const node = this.backends[idx];
 
     const res = await pingMinecraftServer(node.host, node.port);
+    const checkedAt = Date.now();
     const updated: BackendServer = {
       ...node,
       status: res.online ? (res.latencyMs > 120 ? 'degraded' : 'online') : 'offline',
@@ -1073,7 +1160,7 @@ export class VelocityTelemetryEngine {
       protocol: res.protocol || node.protocol,
       version: res.online ? res.version : node.version,
       motd: res.motd || node.motd,
-      lastCheckedAt: Date.now(),
+      lastCheckedAt: checkedAt,
       lastError: res.error,
     };
     this.replaceBackendAt(idx, updated);
@@ -1095,12 +1182,24 @@ export class VelocityTelemetryEngine {
     const latestLog = this.getLatestLog();
     if (latestLog) messages.push({ type: 'log:new', payload: latestLog });
 
-    return { node: { ...updated }, messages };
+    const latencySample: LatencySampleInput | undefined = res.online
+      ? {
+          serverId: updated.id,
+          serverType: 'minecraft',
+          timestamp: checkedAt,
+          latencyMs: updated.latencyMs,
+          onlinePlayers: updated.onlinePlayers,
+          status: updated.status,
+        }
+      : undefined;
+
+    return { node: { ...updated }, messages, latencySample };
   }
 
   private async probeDueBackends(
     now: number,
-    backendPatchMap: Map<string, Partial<BackendServer> & { id: string }>
+    backendPatchMap: Map<string, Partial<BackendServer> & { id: string }>,
+    recordedSamples: LatencySampleInput[]
   ): Promise<void> {
     const dueNodes = this.backends.filter(
       (b) => now - b.lastCheckedAt >= VelocityTelemetryEngine.BACKEND_PROBE_INTERVAL_MS
@@ -1116,6 +1215,7 @@ export class VelocityTelemetryEngine {
           const idx = this.backends.findIndex((b) => b.id === target.id);
           if (idx === -1) return;
           const current = this.backends[idx];
+          const checkedAt = Date.now();
           const updated: BackendServer = {
             ...current,
             status: res.online ? (res.latencyMs > 120 ? 'degraded' : 'online') : 'offline',
@@ -1125,10 +1225,20 @@ export class VelocityTelemetryEngine {
             protocol: res.protocol || current.protocol,
             version: res.online ? res.version : current.version,
             motd: res.motd || current.motd,
-            lastCheckedAt: Date.now(),
+            lastCheckedAt: checkedAt,
             lastError: res.error,
           };
           this.replaceBackendAt(idx, updated);
+          if (res.online) {
+            recordedSamples.push({
+              serverId: updated.id,
+              serverType: 'minecraft',
+              timestamp: checkedAt,
+              latencyMs: updated.latencyMs,
+              onlinePlayers: updated.onlinePlayers,
+              status: updated.status,
+            });
+          }
           const patch = diffObjectFields(current, updated);
           if (patch) {
             const existing = backendPatchMap.get(updated.id) ?? { id: updated.id };
@@ -1143,6 +1253,7 @@ export class VelocityTelemetryEngine {
     tickDelta: TelemetryTickDelta;
     newEvent?: ServerEvent;
     newLog?: ConsoleLogEntry;
+    latencySamples: LatencySampleInput[];
   }> {
     const now = Date.now();
     if (!this.configured || (this.status === 'paused' && !options?.force)) {
@@ -1150,6 +1261,7 @@ export class VelocityTelemetryEngine {
         tickDelta: {
           uptimeSeconds: 0,
         },
+        latencySamples: [],
       };
     }
 
@@ -1161,6 +1273,7 @@ export class VelocityTelemetryEngine {
     const prevConfig = { ...this.config };
 
     const backendPatchMap = new Map<string, Partial<BackendServer> & { id: string }>();
+    const latencySamples: LatencySampleInput[] = [];
     let playersDelta: PlayersDelta | undefined;
     let latencyPoint: LatencyPoint | undefined;
 
@@ -1217,6 +1330,15 @@ export class VelocityTelemetryEngine {
         onlinePlayers: this.metrics.onlinePlayers,
       };
       this.pushLatencyHistoryPoint(latencyPoint);
+
+      latencySamples.push({
+        serverId: '__proxy__',
+        serverType: 'proxy',
+        timestamp: probeEnd,
+        latencyMs: this.metrics.avgLatencyMs,
+        onlinePlayers: this.metrics.onlinePlayers,
+        status: this.status,
+      });
     } else if (this.bridge.connected) {
       // Bridge is actively connected outbound; keep server status online even if inbound SLP port is firewalled
       this.status = 'online';
@@ -1238,11 +1360,12 @@ export class VelocityTelemetryEngine {
       if (this.players.length > 0) {
         playersDelta = { removed: this.players.map((p) => p.uuid) };
         this.players = [];
+        this.bridgeRosterHydrated = false;
         this.rebuildPlayerIndexes();
       }
     }
 
-    await this.probeDueBackends(probeEnd, backendPatchMap);
+    await this.probeDueBackends(probeEnd, backendPatchMap, latencySamples);
 
     const metricsPatch = diffObjectFields(prevMetrics, this.metrics);
     const configPatch = diffObjectFields(prevConfig, this.config);
@@ -1262,7 +1385,7 @@ export class VelocityTelemetryEngine {
       ...(configPatch ? { configPatch } : {}),
     };
 
-    return { tickDelta };
+    return { tickDelta, latencySamples };
   }
 
   public async executeCommand(

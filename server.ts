@@ -6,6 +6,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   AuthStatusResponse,
+  ServerConfigFileMeta,
   SetupTestResult,
   WsClientMessage,
   WsServerMessage,
@@ -26,20 +27,28 @@ import { RateLimitedTelemetryScheduler } from './server/telemetryScheduler.ts';
 import {
   buildConfigBackup,
   createInitialConfig,
+  DEFAULT_TELEMETRY_STORAGE,
   loadAppConfig,
   maskBridgeToken,
+  normalizeTelemetryStorage,
   type PersistedAppConfig,
   rotateBridgeToken,
   rotateNodeBridgeToken,
   SetupAlreadyCompletedError,
   updatePersistedProxyAndBackends,
+  updateTelemetryStorageConfig,
   validateAndNormalizeBackup,
   validateBackupBackends,
 } from './server/configStore.ts';
+import { StatsDatabase } from './server/statsDb.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
 import { BackendNodeBridgeManager } from './server/nodeBridgeManager.ts';
 import { createZipArchive } from './server/zipBuilder.ts';
 import { parseVelocityToml } from './src/utils/velocityToml.ts';
+import {
+  getAllowedNodeConfigSpec,
+  validateNodeConfigContent,
+} from './src/utils/serverConfig.ts';
 import {
   checkLoginRateLimit,
   extractBearerToken,
@@ -119,7 +128,39 @@ async function bootstrap() {
 
   const bridgeManager = new VelocityBridgeManager();
   const nodeBridgeManager = new BackendNodeBridgeManager();
+  const statsDb = new StatsDatabase();
+  statsDb.init();
+
   const engine = new VelocityTelemetryEngine(initialPlugins, persistedConfig);
+
+  const getStorageConfig = () =>
+    normalizeTelemetryStorage(persistedConfig?.telemetryStorage ?? DEFAULT_TELEMETRY_STORAGE);
+
+  const pruneStatsIfEnabled = () => {
+    const cfg = getStorageConfig();
+    if (!cfg.sqliteEnabled) return;
+    try {
+      const cutoff = Date.now() - cfg.retentionHours * 3_600_000;
+      statsDb.pruneOlderThan(cutoff);
+    } catch (err) {
+      console.error('SQLite stats prune error:', err);
+    }
+  };
+
+  if (persistedConfig && getStorageConfig().sqliteEnabled) {
+    try {
+      pruneStatsIfEnabled();
+      const recentProxy = statsDb.getRecentProxyHistory(
+        60,
+        getStorageConfig().retentionHours * 3_600_000
+      );
+      if (recentProxy.length > 0) {
+        engine.hydrateLatencyHistory(recentProxy);
+      }
+    } catch (err) {
+      console.error('Failed to hydrate latency history from SQLite:', err);
+    }
+  }
 
   const buildCurrentBridgeStatus = (req?: express.Request) =>
     bridgeManager.getStatusSnapshot({
@@ -283,6 +324,7 @@ async function bootstrap() {
 
   // Rate-limited recursive scheduler pushing real TCP SLP telemetry deltas;
   // pauses automatically when no authenticated dashboard clients are connected.
+  let lastPruneAt = Date.now();
   const telemetryScheduler = new RateLimitedTelemetryScheduler({
     intervalMs: engine.getProbeIntervalMs(),
     minIntervalMs: 5_000,
@@ -290,6 +332,21 @@ async function bootstrap() {
       if (!engine.isConfigured()) return;
       const prevVersion = engine.getCurrentVersion();
       const tick = await engine.tick();
+
+      if (tick.latencySamples.length > 0 && getStorageConfig().sqliteEnabled) {
+        try {
+          statsDb.recordLatencyBatch(tick.latencySamples);
+        } catch (err) {
+          console.error('SQLite latency record error:', err);
+        }
+      }
+
+      const now = Date.now();
+      if (now - lastPruneAt >= 10 * 60_000) {
+        lastPruneAt = now;
+        pruneStatsIfEnabled();
+      }
+
       if (hasAuthenticatedClients()) {
         broadcast({
           type: 'telemetry:tick',
@@ -846,6 +903,185 @@ async function bootstrap() {
     }
   });
 
+  // SQLite latency & statistics storage endpoints
+  app.get('/api/stats/storage', requireAuth, (_req, res) => {
+    try {
+      const cfg = getStorageConfig();
+      res.json(statsDb.getStorageStats(cfg));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to inspect SQLite statistics database',
+      });
+    }
+  });
+
+  app.put('/api/stats/storage', requireAuth, async (req, res) => {
+    try {
+      const rawEnabled = req.body?.sqliteEnabled;
+      const rawRetention = req.body?.retentionHours;
+      const patch: { sqliteEnabled?: boolean; retentionHours?: number } = {};
+
+      if (rawEnabled !== undefined) {
+        if (typeof rawEnabled !== 'boolean') {
+          res.status(400).json({ error: 'sqliteEnabled must be a boolean' });
+          return;
+        }
+        patch.sqliteEnabled = rawEnabled;
+      }
+
+      if (rawRetention !== undefined) {
+        const parsed = Number(rawRetention);
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 720) {
+          res.status(400).json({ error: 'retentionHours must be between 1 and 720 hours' });
+          return;
+        }
+        patch.retentionHours = Math.trunc(parsed);
+      }
+
+      const updated = await updateTelemetryStorageConfig(patch);
+      if (!updated) {
+        res.status(409).json({ error: 'Initial setup required' });
+        return;
+      }
+      persistedConfig = updated;
+      const nextCfg = normalizeTelemetryStorage(updated.telemetryStorage);
+      engine.setTelemetryStorageConfig(nextCfg);
+
+      if (nextCfg.sqliteEnabled) {
+        pruneStatsIfEnabled();
+      }
+
+      const evt = engine.addEvent(
+        'proxy',
+        'info',
+        nextCfg.sqliteEnabled
+          ? `SQLite telemetry storage enabled (${nextCfg.retentionHours}h retention)`
+          : 'SQLite telemetry storage paused — using live 1-minute in-memory buffer only'
+      );
+      broadcast({ type: 'state:init', payload: engine.getState() });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      res.json({
+        ok: true,
+        telemetryStorage: nextCfg,
+        stats: statsDb.getStorageStats(nextCfg),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update SQLite storage settings',
+      });
+    }
+  });
+
+  app.get('/api/stats/latency', requireAuth, (req, res) => {
+    try {
+      const rawServerId = typeof req.query.serverId === 'string' ? req.query.serverId.trim() : 'all';
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(rawServerId)) {
+        res.status(400).json({ error: 'Invalid serverId parameter' });
+        return;
+      }
+
+      const currentState = engine.getState();
+      if (
+        rawServerId !== 'all' &&
+        rawServerId !== '__proxy__' &&
+        !currentState.backends.some((b) => b.id === rawServerId)
+      ) {
+        res.status(404).json({ error: 'Server not found' });
+        return;
+      }
+
+      const rawRange = Number(req.query.rangeMinutes ?? 60);
+      const rangeMinutes = Number.isFinite(rawRange)
+        ? Math.min(Math.max(Math.trunc(rawRange), 1), 10_080)
+        : 60;
+
+      const cfg = getStorageConfig();
+      if (!cfg.sqliteEnabled) {
+        const sinceTs = Date.now() - rangeMinutes * 60_000;
+        const points =
+          rawServerId === 'all' || rawServerId === '__proxy__'
+            ? currentState.latencyHistory.filter((p) => p.timestamp >= sinceTs)
+            : [];
+        const avgMs =
+          points.length > 0
+            ? Math.round((points.reduce((sum, p) => sum + p.avgMs, 0) / points.length) * 10) / 10
+            : 0;
+        const minMs = points.length > 0 ? Math.min(...points.map((p) => p.avgMs)) : 0;
+        const maxMs = points.length > 0 ? Math.max(...points.map((p) => p.avgMs)) : 0;
+        const sorted = [...points].map((p) => p.avgMs).sort((a, b) => a - b);
+        const p95Ms =
+          sorted.length > 0 ? sorted[Math.floor((sorted.length - 1) * 0.95)] : 0;
+
+        res.json({
+          serverId: rawServerId,
+          rangeMinutes,
+          points,
+          summary: {
+            avgMs,
+            minMs,
+            maxMs,
+            p95Ms,
+            sampleCount: points.length,
+          },
+        });
+        return;
+      }
+
+      const result = statsDb.queryLatencySeries({
+        serverId: rawServerId,
+        rangeMinutes,
+        maxPoints: 120,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to query latency history',
+      });
+    }
+  });
+
+  app.delete('/api/stats/latency', requireAuth, (req, res) => {
+    try {
+      const rawServerId =
+        typeof req.query.serverId === 'string' && req.query.serverId.trim()
+          ? req.query.serverId.trim()
+          : 'all';
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(rawServerId)) {
+        res.status(400).json({ error: 'Invalid serverId parameter' });
+        return;
+      }
+
+      const deleted = statsDb.clearLatencyHistory(rawServerId);
+      if (rawServerId === 'all' || rawServerId === '__proxy__') {
+        engine.hydrateLatencyHistory([]);
+        broadcast({ type: 'state:init', payload: engine.getState() });
+      }
+      const evt = engine.addEvent(
+        'proxy',
+        'warning',
+        rawServerId === 'all'
+          ? `Cleared all stored SQLite latency history (${deleted} sample${deleted === 1 ? '' : 's'})`
+          : `Cleared SQLite latency history for "${rawServerId}" (${deleted} sample${deleted === 1 ? '' : 's'})`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      res.json({
+        ok: true,
+        deleted,
+        stats: statsDb.getStorageStats(getStorageConfig()),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to clear SQLite latency history',
+      });
+    }
+  });
+
   // Velocity Management Bridge endpoints
   app.get('/api/bridge/status', requireAuth, (req, res) => {
     const status = buildCurrentBridgeStatus(req);
@@ -1228,12 +1464,19 @@ async function bootstrap() {
   // Backend servers management
   app.post('/api/backends', requireAuth, async (req, res) => {
     try {
-      const { node, messages } = await engine.addBackendServer({
+      const { node, messages, latencySample } = await engine.addBackendServer({
         name: String(req.body?.name || ''),
         host: String(req.body?.host || ''),
         port: Number(req.body?.port || 25565),
         maxPlayers: Number(req.body?.maxPlayers || 0),
       });
+      if (latencySample && getStorageConfig().sqliteEnabled) {
+        try {
+          statsDb.recordLatencyBatch([latencySample]);
+        } catch (err) {
+          console.error('SQLite backend add sample error:', err);
+        }
+      }
       persistedConfig =
         (await updatePersistedProxyAndBackends({
           backends: engine.getPersistedSnapshot().backends,
@@ -1266,7 +1509,14 @@ async function bootstrap() {
 
   app.post('/api/backends/:id/ping', requireAuth, async (req, res) => {
     try {
-      const { node, messages } = await engine.pingBackendServer(req.params.id);
+      const { node, messages, latencySample } = await engine.pingBackendServer(req.params.id);
+      if (latencySample && getStorageConfig().sqliteEnabled) {
+        try {
+          statsDb.recordLatencyBatch([latencySample]);
+        } catch (err) {
+          console.error('SQLite backend ping sample error:', err);
+        }
+      }
       broadcastAll(messages);
       res.json({ ok: true, node });
     } catch (err) {
@@ -1486,6 +1736,232 @@ async function bootstrap() {
     const initialLog = engine.clearNodeLogs(req.params.id);
     broadcast({ type: 'node:logs:cleared', payload: { nodeId: req.params.id, initialLog } });
     res.json({ ok: true });
+  });
+
+  const translateNodeConfigRpcError = (rawErr: string, nodeName: string): string => {
+    if (rawErr.includes('Unsupported node bridge action')) {
+      return `Server "${nodeName}" is running an older VelocityManagerNodeBridge plugin JAR. Download the updated Node Bridge Kit (v1.1.0+) from Servers -> Node Bridge, update plugins/velocitymanager-node-bridge.jar on ${nodeName}, and restart it.`;
+    }
+    return rawErr;
+  };
+
+  const normalizeNodeConfigPayload = (
+    specPath: string,
+    data: Record<string, unknown>,
+    fallbackContent?: string
+  ) => {
+    const spec = getAllowedNodeConfigSpec(specPath)!;
+    const content = typeof data.content === 'string' ? data.content : fallbackContent ?? '';
+    return {
+      path: typeof data.path === 'string' ? data.path : spec.path,
+      label: typeof data.label === 'string' ? data.label : spec.label,
+      format: data.format === 'properties' || data.format === 'yaml' ? data.format : spec.format,
+      description: typeof data.description === 'string' ? data.description : spec.description,
+      content,
+      hasBackup: Boolean(data.hasBackup),
+      backupUpdatedAt: typeof data.backupUpdatedAt === 'number' ? data.backupUpdatedAt : null,
+      lastModifiedAt: typeof data.lastModifiedAt === 'number' ? data.lastModifiedAt : Date.now(),
+      sizeBytes:
+        typeof data.sizeBytes === 'number' ? data.sizeBytes : Buffer.byteLength(content, 'utf8'),
+    };
+  };
+
+  app.get('/api/nodes/:id/config/files', requireAuth, async (req, res) => {
+    const backend = engine.getState().backends.find((b) => b.id === req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const result = await nodeBridgeManager.callRpc(backend.id, 'config.list', {}, 15_000);
+      if (!result.ok || !result.data || !Array.isArray(result.data.files)) {
+        const rawErr = result.message || 'Unable to list server configuration files';
+        res.status(400).json({ error: translateNodeConfigRpcError(rawErr, backend.name) });
+        return;
+      }
+      const files: ServerConfigFileMeta[] = [];
+      for (const item of result.data.files) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        const rawPath = typeof record.path === 'string' ? record.path : '';
+        const spec = getAllowedNodeConfigSpec(rawPath);
+        if (!spec) continue;
+        files.push({
+          path: spec.path,
+          label: typeof record.label === 'string' ? record.label : spec.label,
+          format: record.format === 'properties' || record.format === 'yaml' ? record.format : spec.format,
+          description:
+            typeof record.description === 'string' ? record.description : spec.description,
+          sizeBytes: typeof record.sizeBytes === 'number' ? record.sizeBytes : 0,
+          lastModifiedAt:
+            typeof record.lastModifiedAt === 'number' ? record.lastModifiedAt : null,
+          hasBackup: Boolean(record.hasBackup),
+          backupUpdatedAt:
+            typeof record.backupUpdatedAt === 'number' ? record.backupUpdatedAt : null,
+        });
+      }
+      res.json({
+        nodeId: backend.id,
+        nodeName: backend.name,
+        serverSoftware:
+          typeof result.data.serverSoftware === 'string'
+            ? result.data.serverSoftware
+            : backend.nodeBridge?.serverSoftware ?? null,
+        files,
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Unable to reach Node Bridge on server',
+      });
+    }
+  });
+
+  app.get('/api/nodes/:id/config', requireAuth, async (req, res) => {
+    const backend = engine.getState().backends.find((b) => b.id === req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const rawFile = typeof req.query.file === 'string' ? req.query.file : 'server.properties';
+    const spec = getAllowedNodeConfigSpec(rawFile);
+    if (!spec) {
+      res.status(400).json({ error: `Unsupported server config file "${rawFile}"` });
+      return;
+    }
+    try {
+      const result = await nodeBridgeManager.callRpc(
+        backend.id,
+        'config.read',
+        { path: spec.path },
+        15_000
+      );
+      if (!result.ok || !result.data || typeof result.data.content !== 'string') {
+        const rawErr = result.message || `Unable to read ${spec.path} from ${backend.name}`;
+        res.status(400).json({ error: translateNodeConfigRpcError(rawErr, backend.name) });
+        return;
+      }
+      res.json(normalizeNodeConfigPayload(spec.path, result.data));
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : `Unable to read ${spec.path}`,
+      });
+    }
+  });
+
+  app.put('/api/nodes/:id/config', requireAuth, async (req, res) => {
+    const backend = engine.getState().backends.find((b) => b.id === req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const rawFile = typeof req.body?.file === 'string' ? req.body.file : '';
+    const spec = getAllowedNodeConfigSpec(rawFile);
+    if (!spec) {
+      res.status(400).json({ error: `Unsupported server config file "${rawFile}"` });
+      return;
+    }
+    const content = req.body?.content;
+    if (typeof content !== 'string') {
+      res.status(400).json({ error: `${spec.path} content must be a string` });
+      return;
+    }
+    const validation = validateNodeConfigContent(spec.path, content);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error || `Invalid ${spec.path} content` });
+      return;
+    }
+    try {
+      const result = await nodeBridgeManager.callRpc(
+        backend.id,
+        'config.write',
+        { path: spec.path, content },
+        20_000
+      );
+      const evt = engine.addEvent(
+        'node',
+        result.ok ? 'success' : 'error',
+        result.ok
+          ? `Updated ${spec.path} on ${backend.name}`
+          : `Failed updating ${spec.path} on ${backend.name}: ${result.message || 'Unknown error'}`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      if (!result.ok) {
+        res.status(400).json({
+          error: translateNodeConfigRpcError(
+            result.message || `Failed to save ${spec.path}`,
+            backend.name
+          ),
+        });
+        return;
+      }
+
+      const payload = normalizeNodeConfigPayload(spec.path, result.data ?? {}, content);
+      res.json({
+        ok: true,
+        message: result.message || `Saved ${spec.path} on ${backend.name}`,
+        ...payload,
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : `Failed to update ${spec.path}`,
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/config/restore', requireAuth, async (req, res) => {
+    const backend = engine.getState().backends.find((b) => b.id === req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const rawFile = typeof req.body?.file === 'string' ? req.body.file : '';
+    const spec = getAllowedNodeConfigSpec(rawFile);
+    if (!spec) {
+      res.status(400).json({ error: `Unsupported server config file "${rawFile}"` });
+      return;
+    }
+    try {
+      const result = await nodeBridgeManager.callRpc(
+        backend.id,
+        'config.restore',
+        { path: spec.path },
+        20_000
+      );
+      const evt = engine.addEvent(
+        'node',
+        result.ok ? 'warning' : 'error',
+        result.ok
+          ? `Restored ${spec.path} backup on ${backend.name}`
+          : `Failed restoring ${spec.path} on ${backend.name}: ${result.message || 'Unknown error'}`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      if (!result.ok || !result.data || typeof result.data.content !== 'string') {
+        res.status(400).json({
+          error: translateNodeConfigRpcError(
+            result.message || `Failed to restore ${spec.path} backup`,
+            backend.name
+          ),
+        });
+        return;
+      }
+
+      const payload = normalizeNodeConfigPayload(spec.path, result.data);
+      res.json({
+        ok: true,
+        message: result.message || `Restored ${spec.path} from backup`,
+        ...payload,
+      });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : `Failed to restore ${spec.path} backup`,
+      });
+    }
   });
 
   // Velocity Console / Terminal commands & log management
@@ -1739,6 +2215,7 @@ async function bootstrap() {
       heartbeatTimer = null;
     }
     engine.dispose();
+    statsDb.close();
     for (const client of wss.clients) {
       client.close(1001, 'Server shutting down');
     }

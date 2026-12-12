@@ -498,7 +498,7 @@ export function TerminalPanel({
               selectedBackend
                 ? activeNodeConnected
                   ? `Execute any server command on ${selectedBackend.name} (e.g. "list", "tps", "say Hello")`
-                  : `Pair VelocityManagerNodeBridge on ${selectedBackend.name} under Backend Servers to run commands`
+                  : `Pair VelocityManagerNodeBridge on ${selectedBackend.name} under Servers to run commands`
                 : bridgeConnected
                 ? 'Execute any Velocity server command (e.g. "velocity reload", "glist", "send <player> <server>")'
                 : 'Enter local diagnostic command (e.g. "help", "ping", "velocity info") — pair Bridge for full console'

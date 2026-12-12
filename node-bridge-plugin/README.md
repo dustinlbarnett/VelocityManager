@@ -1,12 +1,13 @@
 # VelocityManagerNodeBridge
 
-Lightweight Paper / Spigot / Purpur / Folia companion plugin that streams full live console logs and enables remote console command execution for each backend server inside the VelocityManager **Console** tab.
+Lightweight Paper / Spigot / Purpur / Folia companion plugin that streams full live console logs, enables remote console command execution, and allows editing allowlisted server config files (`server.properties`, `bukkit.yml`, `spigot.yml`, `purpur.yml`, `config/paper-global.yml`, `config/paper-world-defaults.yml`, etc.) with automatic `.bak` backups inside VelocityManager.
 
 ## What It Does
 
 - Captures full live server console logs (`INFO`, `WARN`, `ERROR`, player chat, plugin output, and stack traces) via a Log4j2 appender
 - Connects **outbound** over WireGuard or LAN to VelocityManager (`/node-bridge`) using a unique per-node secret token—no inbound ports needed on the game server
 - Executes console commands dispatched from the VelocityManager **Console** tab using the server console sender and streams output back live
+- Reads, backs up, updates, and restores allowlisted server config files (`server.properties`, `bukkit.yml`, `spigot.yml`, `config/paper-global.yml`, `config/paper-world-defaults.yml`, `purpur.yml`, `pufferfish.yml`, `paper.yml`) via the **Servers -> Config** editor
 - Auto-reconnects with exponential backoff if the network or VelocityManager restarts
 
 ## Installation

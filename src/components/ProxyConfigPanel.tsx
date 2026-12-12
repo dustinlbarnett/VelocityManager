@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   Copy,
+  Database,
   Download,
   Eye,
   EyeOff,
@@ -14,16 +16,32 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Server,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { BridgeStatus, ConfigBackupPayload, ProxyConfig, ProxyStatus } from '../types/velocity';
+import type {
+  BackendServer,
+  BridgeStatus,
+  ConfigBackupPayload,
+  ProxyConfig,
+  ProxyStatus,
+  SqliteStorageStats,
+} from '../types/velocity';
 import { parseConfigBackupFile } from '../utils/backupParser';
 
 interface ProxyConfigPanelProps {
   config: ProxyConfig;
   status: ProxyStatus;
   bridge: BridgeStatus;
+  backends: BackendServer[];
+  nodeBridgeUrl: string;
+  hasPrebuiltNodeJar: boolean;
+  telemetryStorage: {
+    sqliteEnabled: boolean;
+    retentionHours: number;
+  };
   onUpdateConfig: (patch: Partial<ProxyConfig>) => Promise<unknown>;
   onProbeNow: () => Promise<unknown>;
   onSetMonitoringPaused: (paused: boolean) => Promise<unknown>;
@@ -41,12 +59,38 @@ interface ProxyConfigPanelProps {
     bridgeUrl: string;
   }>;
   onDownloadBridgeAsset: (kind: 'jar' | 'bundle' | 'config', filename: string) => Promise<void>;
+  onDownloadNodeBridgeAsset: (
+    nodeId: string,
+    kind: 'jar' | 'bundle' | 'config',
+    filename: string
+  ) => Promise<void>;
+  onOpenNodeSetupInServers: (nodeId?: string) => void;
+  onFetchSqliteStats: () => Promise<SqliteStorageStats>;
+  onUpdateSqliteStorage: (patch: { sqliteEnabled?: boolean; retentionHours?: number }) => Promise<{
+    ok: boolean;
+    telemetryStorage: { sqliteEnabled: boolean; retentionHours: number };
+    stats: SqliteStorageStats;
+  }>;
+  onClearSqliteHistory: (
+    serverId?: string
+  ) => Promise<{ ok: boolean; deleted: number; stats: SqliteStorageStats }>;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function ProxyConfigPanel({
   config,
   status,
   bridge,
+  backends,
+  nodeBridgeUrl,
+  hasPrebuiltNodeJar,
+  telemetryStorage,
   onUpdateConfig,
   onProbeNow,
   onSetMonitoringPaused,
@@ -57,6 +101,11 @@ export function ProxyConfigPanel({
   onRevealBridgeToken,
   onRotateBridgeToken,
   onDownloadBridgeAsset,
+  onDownloadNodeBridgeAsset,
+  onOpenNodeSetupInServers,
+  onFetchSqliteStats,
+  onUpdateSqliteStorage,
+  onClearSqliteHistory,
 }: ProxyConfigPanelProps) {
   const [name, setName] = useState(config.name);
   const [host, setHost] = useState(config.host);
@@ -80,12 +129,23 @@ export function ProxyConfigPanel({
   const [revealingToken, setRevealingToken] = useState(false);
   const [confirmRotateToken, setConfirmRotateToken] = useState(false);
   const [rotatingToken, setRotatingToken] = useState(false);
-  const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
-  const [downloadingAsset, setDownloadingAsset] = useState<'jar' | 'bundle' | 'config' | null>(null);
+  const [copiedField, setCopiedField] = useState<'url' | 'token' | 'node-url' | null>(null);
+  const [downloadingAsset, setDownloadingAsset] = useState<'jar' | 'bundle' | 'config' | 'node-jar' | null>(null);
   const [reloadingProxy, setReloadingProxy] = useState(false);
   const [confirmShutdown, setConfirmShutdown] = useState(false);
   const [shutdownReason, setShutdownReason] = useState('');
   const [shuttingDownProxy, setShuttingDownProxy] = useState(false);
+
+  // SQLite Latency & Statistics Storage state
+  const [sqliteEnabledInput, setSqliteEnabledInput] = useState(telemetryStorage.sqliteEnabled);
+  const [retentionHoursInput, setRetentionHoursInput] = useState(
+    String(telemetryStorage.retentionHours)
+  );
+  const [sqliteStats, setSqliteStats] = useState<SqliteStorageStats | null>(null);
+  const [loadingSqliteStats, setLoadingSqliteStats] = useState(false);
+  const [savingSqliteConfig, setSavingSqliteConfig] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -96,7 +156,28 @@ export function ProxyConfigPanel({
     setProbeIntervalMs(String(config.probeIntervalMs));
   }, [config.name, config.host, config.port, config.probeIntervalMs]);
 
-  const copyText = async (value: string, field: 'url' | 'token') => {
+  useEffect(() => {
+    setSqliteEnabledInput(telemetryStorage.sqliteEnabled);
+    setRetentionHoursInput(String(telemetryStorage.retentionHours));
+  }, [telemetryStorage.sqliteEnabled, telemetryStorage.retentionHours]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingSqliteStats(true);
+    onFetchSqliteStats()
+      .then((stats) => {
+        if (!cancelled) setSqliteStats(stats);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingSqliteStats(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onFetchSqliteStats]);
+
+  const copyText = async (value: string, field: 'url' | 'token' | 'node-url') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
@@ -355,12 +436,96 @@ export function ProxyConfigPanel({
     }
   };
 
+  const connectedNodeBridges = backends.filter((b) => b.nodeBridge?.connected).length;
+
+  const handleDownloadNodeJar = async () => {
+    if (backends.length === 0) return;
+    setDownloadingAsset('node-jar');
+    setFeedback(null);
+    try {
+      await onDownloadNodeBridgeAsset(backends[0].id, 'jar', 'velocitymanager-node-bridge.jar');
+      setFeedback({
+        type: 'success',
+        text: 'Downloaded velocitymanager-node-bridge.jar.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to download Node Bridge JAR',
+      });
+    } finally {
+      setDownloadingAsset(null);
+    }
+  };
+
+  const handleRefreshSqliteStats = async () => {
+    setLoadingSqliteStats(true);
+    try {
+      const stats = await onFetchSqliteStats();
+      setSqliteStats(stats);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to refresh SQLite statistics',
+      });
+    } finally {
+      setLoadingSqliteStats(false);
+    }
+  };
+
+  const handleSaveSqliteConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSqliteConfig(true);
+    setFeedback(null);
+    try {
+      const res = await onUpdateSqliteStorage({
+        sqliteEnabled: sqliteEnabledInput,
+        retentionHours: Number(retentionHoursInput),
+      });
+      setSqliteStats(res.stats);
+      setFeedback({
+        type: 'success',
+        text: res.telemetryStorage.sqliteEnabled
+          ? `SQLite telemetry storage active (${res.telemetryStorage.retentionHours}h retention).`
+          : 'SQLite telemetry persistence paused — Overview uses the 1-minute live memory buffer.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update SQLite storage settings',
+      });
+    } finally {
+      setSavingSqliteConfig(false);
+    }
+  };
+
+  const handleConfirmClearSqliteHistory = async () => {
+    setClearingHistory(true);
+    setFeedback(null);
+    try {
+      const res = await onClearSqliteHistory('all');
+      setSqliteStats(res.stats);
+      setConfirmClearHistory(false);
+      setFeedback({
+        type: 'success',
+        text: `Cleared ${res.deleted} stored latency ${res.deleted === 1 ? 'sample' : 'samples'} from SQLite.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to clear SQLite history',
+      });
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Server & Bridge Settings</h1>
+        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Server &amp; Bridge Settings</h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Pair your Velocity server with VelocityManagerBridge for direct administration, and configure health checks and backups.
+          Configure companion bridge plugins for both Velocity proxies (<span className="font-mono">VelocityManagerBridge</span>) and standard Minecraft servers (<span className="font-mono">VelocityManagerNodeBridge</span>), along with health checks and configuration backups.
         </p>
       </div>
 
@@ -654,6 +819,137 @@ export function ProxyConfigPanel({
         )}
       </div>
 
+      {/* Standard Minecraft Server Node Bridge */}
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-xl">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Minecraft Server Node Bridge
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Install <span className="font-mono">VelocityManagerNodeBridge</span> on Paper, Spigot, Purpur, or Folia servers for live console streaming, remote command execution, and upcoming backend plugin management. Each server receives its own scoped token and pre-filled <span className="font-mono">config.yml</span> inside the <span className="font-medium">Servers</span> tab.
+            </p>
+          </div>
+
+          <div className="text-right shrink-0">
+            <div className="inline-flex items-center gap-2 text-xs font-medium">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  connectedNodeBridges > 0 ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+              />
+              <span
+                className={
+                  connectedNodeBridges > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-600 dark:text-slate-400'
+                }
+              >
+                <span className="font-mono tabular-nums">{connectedNodeBridges}</span> /{' '}
+                <span className="font-mono tabular-nums">{backends.length}</span> Nodes Connected
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Per-server tokens managed in Servers
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                Node Bridge WebSocket URL
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText(nodeBridgeUrl, 'node-url')}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+              >
+                {copiedField === 'node-url' ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Copy URL
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="text-xs font-mono text-slate-900 dark:text-slate-100 break-all">
+              {nodeBridgeUrl}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                Registered Minecraft Servers
+              </div>
+              <div className="text-xs text-slate-700 dark:text-slate-300 mt-1">
+                {backends.length === 0
+                  ? 'Add servers to generate Node Bridge kits and tokens.'
+                  : `${backends.length} server${backends.length === 1 ? '' : 's'} ready for per-node pairing.`}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenNodeSetupInServers(backends[0]?.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Manage in Servers</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasPrebuiltNodeJar && backends.length > 0 && (
+              <button
+                type="button"
+                disabled={downloadingAsset !== null}
+                onClick={handleDownloadNodeJar}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingAsset === 'node-jar'
+                  ? 'Downloading...'
+                  : 'Download Node Bridge JAR'}
+              </button>
+            )}
+
+            {backends.slice(0, 4).map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                onClick={() => onOpenNodeSetupInServers(node.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    node.nodeBridge?.connected ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                <span className="font-mono">{node.name}</span>
+                <span>Setup</span>
+              </button>
+            ))}
+          </div>
+
+          <span className="text-[11px] text-slate-500">
+            Supports Paper, Spigot, Purpur, and Folia 1.18+
+          </span>
+        </div>
+      </div>
+
       {/* Managed Velocity Server Endpoint */}
       <form
         onSubmit={handleSave}
@@ -783,6 +1079,188 @@ export function ProxyConfigPanel({
           </button>
         </div>
       </div>
+
+      {/* Latency & Statistics Storage (SQLite) */}
+      <form
+        onSubmit={handleSaveSqliteConfig}
+        className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-xl">
+            <div className="flex items-center gap-2">
+              <Database className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Latency &amp; Statistics Storage (SQLite)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Store latency samples across your Velocity proxy and every registered Minecraft server in a local SQLite database (<span className="font-mono">data/velocitymanager-stats.db</span>) with extensible metric tables for future server statistics.
+            </p>
+          </div>
+
+          <div className="inline-flex items-center gap-2 text-xs font-medium shrink-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                telemetryStorage.sqliteEnabled ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+              }`}
+            />
+            <span
+              className={
+                telemetryStorage.sqliteEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-600 dark:text-slate-400'
+              }
+            >
+              {telemetryStorage.sqliteEnabled ? 'SQLite Recording Active' : 'Paused (1m Memory Only)'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                Persist Latency History in SQLite
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Enables 15m, 1h, 24h, and 7d server charts on Overview.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={sqliteEnabledInput}
+              onClick={() => setSqliteEnabledInput((prev) => !prev)}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                sqliteEnabledInput ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  sqliteEnabledInput ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              History Retention Window
+            </label>
+            <select
+              value={retentionHoursInput}
+              onChange={(e) => setRetentionHoursInput(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-emerald-500 cursor-pointer"
+            >
+              <option value="1">1 Hour</option>
+              <option value="6">6 Hours</option>
+              <option value="24">24 Hours (1 Day — Default)</option>
+              <option value="72">72 Hours (3 Days)</option>
+              <option value="168">168 Hours (7 Days)</option>
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Older samples are automatically pruned in the background.
+            </p>
+          </div>
+        </div>
+
+        {/* Live SQLite Database Metrics */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Stored Samples</div>
+            <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {sqliteStats ? sqliteStats.sampleCount.toLocaleString() : loadingSqliteStats ? '...' : '0'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Tracked Servers</div>
+            <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {sqliteStats ? sqliteStats.serverCount : loadingSqliteStats ? '...' : '0'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Database Size</div>
+            <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {sqliteStats ? formatBytes(sqliteStats.dbSizeBytes) : loadingSqliteStats ? '...' : '0 B'}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Oldest Sample</div>
+            <div className="mt-1 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate">
+              {sqliteStats?.oldestTimestamp
+                ? new Date(sqliteStats.oldestTimestamp).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour12: false,
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : 'No samples'}
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingSqliteStats}
+              onClick={handleRefreshSqliteStats}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingSqliteStats ? 'animate-spin' : ''}`} />
+              Refresh Stats
+            </button>
+
+            <button
+              type="button"
+              disabled={clearingHistory || (sqliteStats?.sampleCount ?? 0) === 0}
+              onClick={() => setConfirmClearHistory((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear History
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingSqliteConfig}
+            className="px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {savingSqliteConfig ? 'Saving...' : 'Save Storage Settings'}
+          </button>
+        </div>
+
+        {confirmClearHistory && (
+          <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <span>
+                Delete all stored latency history from SQLite across all servers? New samples will continue recording if SQLite storage remains enabled.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={clearingHistory}
+                onClick={() => setConfirmClearHistory(false)}
+                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingHistory}
+                onClick={handleConfirmClearSqliteHistory}
+                className="px-3 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white rounded-lg cursor-pointer"
+              >
+                {clearingHistory ? 'Clearing...' : 'Confirm Clear'}
+              </button>
+            </div>
+          </div>
+        )}
+      </form>
 
       {/* Configuration Backup & Restore */}
       <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4 shadow-xs dark:shadow-none">

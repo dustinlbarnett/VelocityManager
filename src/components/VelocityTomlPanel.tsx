@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   CheckCircle2,
   Eye,
@@ -30,10 +31,12 @@ import {
 
 interface VelocityTomlPanelProps {
   bridgeConnected: boolean;
+  serverLabel?: string;
   onFetchToml: () => Promise<VelocityTomlState>;
   onSaveToml: (content: string) => Promise<VelocityTomlSaveResult>;
   onRestoreToml: () => Promise<VelocityTomlSaveResult>;
   onNavigateToBridge: () => void;
+  onBackToServers?: () => void;
 }
 
 type EditorViewMode = 'split' | 'form' | 'raw';
@@ -52,10 +55,12 @@ function formatBytes(bytes: number): string {
 
 export function VelocityTomlPanel({
   bridgeConnected,
+  serverLabel,
   onFetchToml,
   onSaveToml,
   onRestoreToml,
   onNavigateToBridge,
+  onBackToServers,
 }: VelocityTomlPanelProps) {
   const [viewMode, setViewMode] = useState<EditorViewMode>('split');
   const [loading, setLoading] = useState(false);
@@ -247,13 +252,27 @@ export function VelocityTomlPanel({
   if (!bridgeConnected) {
     return (
       <div className="space-y-6">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            Velocity Config
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Inspect, edit, back up, and reload your Velocity server&apos;s <span className="font-mono">velocity.toml</span> directly from the dashboard.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-2">
+            {onBackToServers && (
+              <button
+                type="button"
+                onClick={onBackToServers}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Servers
+              </button>
+            )}
+            <div>
+              <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                {serverLabel ? `${serverLabel} — Velocity Config` : 'Velocity Config'}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Inspect, edit, back up, and reload your Velocity server&apos;s <span className="font-mono">velocity.toml</span> directly from the dashboard.
+              </p>
+            </div>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-8 text-center space-y-4">
@@ -265,17 +284,27 @@ export function VelocityTomlPanel({
               Management Bridge Required to Edit velocity.toml
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Because <span className="font-mono">velocity.toml</span> lives inside your Velocity server directory, pair <span className="font-mono">VelocityManagerBridge</span> so the dashboard can read, back up, validate, and reload it safely.
+              Because <span className="font-mono">velocity.toml</span> lives inside your Velocity server directory, pair <span className="font-mono">VelocityManagerBridge</span> under Server &amp; Bridge so the dashboard can read, back up, validate, and reload it safely.
             </p>
           </div>
-          <div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {onBackToServers && (
+              <button
+                type="button"
+                onClick={onBackToServers}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Servers
+              </button>
+            )}
             <button
               type="button"
               onClick={onNavigateToBridge}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
-              Pair Velocity Bridge
+              Open Server &amp; Bridge Settings
             </button>
           </div>
         </div>
@@ -287,16 +316,27 @@ export function VelocityTomlPanel({
     <div className="space-y-6">
       {/* Header & Actions */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            Velocity Config
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-            <span className="font-mono">velocity.toml</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{formatBytes(serverMeta.sizeBytes)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{lineCount} lines</span>
+        <div className="space-y-2">
+          {onBackToServers && (
+            <button
+              type="button"
+              onClick={onBackToServers}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Servers
+            </button>
+          )}
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+              {serverLabel ? `${serverLabel} — Velocity Config` : 'Velocity Config'}
+            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-mono">velocity.toml</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{formatBytes(serverMeta.sizeBytes)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{lineCount} lines</span>
             <span aria-hidden="true">·</span>
             <span>
               {serverMeta.hasBackup && serverMeta.backupUpdatedAt
@@ -317,6 +357,7 @@ export function VelocityTomlPanel({
                 </span>
               </>
             )}
+          </div>
           </div>
         </div>
 

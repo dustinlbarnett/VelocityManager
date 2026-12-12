@@ -13,18 +13,53 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
+  Sliders,
   Trash2,
   X,
 } from 'lucide-react';
-import type { BackendServer } from '../types/velocity';
+import type {
+  BackendServer,
+  BridgeStatus,
+  ProxyConfig,
+  ProxyMetrics,
+  ProxyStatus,
+  ServerConfigFilesResponse,
+  ServerConfigSaveResult,
+  ServerConfigState,
+  VelocityTomlSaveResult,
+  VelocityTomlState,
+} from '../types/velocity';
+import { VelocityTomlPanel } from './VelocityTomlPanel';
+import { ServerConfigPanel } from './ServerConfigPanel';
 
 interface BackendNodesPanelProps {
+  proxyConfig: ProxyConfig;
+  proxyStatus: ProxyStatus;
+  proxyMetrics: ProxyMetrics;
+  proxyLastProbeError: string | null;
+  bridge: BridgeStatus;
   backends: BackendServer[];
-  bridgeConnected: boolean;
   nodeBridgeUrl: string;
   hasPrebuiltNodeJar: boolean;
   initialPairingNodeId?: string | null;
+  velocityConfigOpen: boolean;
+  serverConfigNodeId: string | null;
+  onSetVelocityConfigOpen: (open: boolean) => void;
+  onSetServerConfigNodeId: (nodeId: string | null) => void;
   onClearInitialPairingNode?: () => void;
+  onProbeProxy: () => Promise<unknown>;
+  onNavigateToBridge: () => void;
+  onFetchToml: () => Promise<VelocityTomlState>;
+  onSaveToml: (content: string) => Promise<VelocityTomlSaveResult>;
+  onRestoreToml: () => Promise<VelocityTomlSaveResult>;
+  onFetchNodeConfigFiles: (nodeId: string) => Promise<ServerConfigFilesResponse>;
+  onFetchNodeConfigFile: (nodeId: string, file: string) => Promise<ServerConfigState>;
+  onSaveNodeConfigFile: (
+    nodeId: string,
+    file: string,
+    content: string
+  ) => Promise<ServerConfigSaveResult>;
+  onRestoreNodeConfigFile: (nodeId: string, file: string) => Promise<ServerConfigSaveResult>;
   onAddNode: (input: {
     name: string;
     host: string;
@@ -50,12 +85,29 @@ interface BackendNodesPanelProps {
 }
 
 export function BackendNodesPanel({
+  proxyConfig,
+  proxyStatus,
+  proxyMetrics,
+  proxyLastProbeError,
+  bridge,
   backends,
-  bridgeConnected,
   nodeBridgeUrl,
   hasPrebuiltNodeJar,
   initialPairingNodeId,
+  velocityConfigOpen,
+  serverConfigNodeId,
+  onSetVelocityConfigOpen,
+  onSetServerConfigNodeId,
   onClearInitialPairingNode,
+  onProbeProxy,
+  onNavigateToBridge,
+  onFetchToml,
+  onSaveToml,
+  onRestoreToml,
+  onFetchNodeConfigFiles,
+  onFetchNodeConfigFile,
+  onSaveNodeConfigFile,
+  onRestoreNodeConfigFile,
   onAddNode,
   onPingNode,
   onRemoveNode,
@@ -69,6 +121,7 @@ export function BackendNodesPanel({
   const [port, setPort] = useState('25565');
   const [maxPlayers, setMaxPlayers] = useState('120');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [probingProxy, setProbingProxy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -87,6 +140,8 @@ export function BackendNodesPanel({
 
   useEffect(() => {
     if (initialPairingNodeId) {
+      onSetVelocityConfigOpen(false);
+      onSetServerConfigNodeId(null);
       setPairingNodeId(initialPairingNodeId);
       setRevealedToken(null);
       setRevealedUrl(null);
@@ -94,7 +149,7 @@ export function BackendNodesPanel({
       setPairingFeedback(null);
       onClearInitialPairingNode?.();
     }
-  }, [initialPairingNodeId, onClearInitialPairingNode]);
+  }, [initialPairingNodeId, onClearInitialPairingNode, onSetServerConfigNodeId, onSetVelocityConfigOpen]);
 
   useEffect(() => {
     if (pairingNodeId && !backends.some((b) => b.id === pairingNodeId)) {
@@ -102,9 +157,50 @@ export function BackendNodesPanel({
       setRevealedToken(null);
       setRevealedUrl(null);
     }
-  }, [backends, pairingNodeId]);
+    if (serverConfigNodeId && !backends.some((b) => b.id === serverConfigNodeId)) {
+      onSetServerConfigNodeId(null);
+    }
+  }, [backends, onSetServerConfigNodeId, pairingNodeId, serverConfigNodeId]);
 
   const pairingNode = backends.find((b) => b.id === pairingNodeId) ?? null;
+  const serverConfigNode = serverConfigNodeId
+    ? backends.find((b) => b.id === serverConfigNodeId) ?? null
+    : null;
+
+  if (velocityConfigOpen) {
+    return (
+      <VelocityTomlPanel
+        bridgeConnected={bridge.connected}
+        serverLabel={proxyConfig.name}
+        onFetchToml={onFetchToml}
+        onSaveToml={onSaveToml}
+        onRestoreToml={onRestoreToml}
+        onNavigateToBridge={onNavigateToBridge}
+        onBackToServers={() => onSetVelocityConfigOpen(false)}
+      />
+    );
+  }
+
+  if (serverConfigNode) {
+    return (
+      <ServerConfigPanel
+        node={serverConfigNode}
+        onFetchFiles={onFetchNodeConfigFiles}
+        onFetchFile={onFetchNodeConfigFile}
+        onSaveFile={onSaveNodeConfigFile}
+        onRestoreFile={onRestoreNodeConfigFile}
+        onOpenNodeBridgeSetup={(nodeId) => {
+          onSetServerConfigNodeId(null);
+          setPairingNodeId(nodeId);
+          setRevealedToken(null);
+          setRevealedUrl(null);
+          setConfirmRotateToken(false);
+          setPairingFeedback(null);
+        }}
+        onBackToServers={() => onSetServerConfigNodeId(null)}
+      />
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,9 +218,18 @@ export function BackendNodesPanel({
       setPort('25565');
       setShowAddForm(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to register node');
+      setFormError(err instanceof Error ? err.message : 'Unable to register server');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePingProxy = async () => {
+    setProbingProxy(true);
+    try {
+      await onProbeProxy();
+    } finally {
+      setProbingProxy(false);
     }
   };
 
@@ -249,17 +354,22 @@ export function BackendNodesPanel({
 
   const effectiveBridgeUrl = revealedUrl || nodeBridgeUrl || 'ws://127.0.0.1:3000/node-bridge';
 
+  const proxyStatusDisplay = {
+    online: { label: 'Online', className: 'text-emerald-600 dark:text-emerald-400' },
+    pending: { label: 'Checking', className: 'text-amber-600 dark:text-amber-400' },
+    paused: { label: 'Paused', className: 'text-slate-500 dark:text-slate-400' },
+    unreachable: { label: 'Offline', className: 'text-rose-600 dark:text-rose-400' },
+  }[proxyStatus];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            Backend Servers
+            Servers
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            {bridgeConnected
-              ? 'Manage downstream Paper, Folia, or Minecraft servers and pair Node Bridge for live console streaming.'
-              : 'Configure downstream backend servers, monitor health, and pair Node Bridge for live console streaming.'}
+            Manage your Velocity proxy and standard Minecraft servers, edit <span className="font-mono">velocity.toml</span> or server config files, and pair Node Bridge plugins.
           </p>
         </div>
 
@@ -269,7 +379,7 @@ export function BackendNodesPanel({
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          {showAddForm ? 'Close Form' : 'Add Backend Server'}
+          {showAddForm ? 'Close Form' : 'Add Minecraft Server'}
         </button>
       </div>
 
@@ -280,10 +390,10 @@ export function BackendNodesPanel({
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Register Backend Server
+              Register Minecraft Server
             </h2>
             <span className="text-xs text-slate-600 dark:text-slate-400">
-              {bridgeConnected ? 'Registers on Velocity + Health Check' : 'Saved locally + Health Check'}
+              {bridge.connected ? 'Registers on Velocity + Health Check' : 'Saved locally + Health Check'}
             </span>
           </div>
 
@@ -369,133 +479,239 @@ export function BackendNodesPanel({
       )}
 
       <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
-        {backends.length === 0 ? (
-          <div className="p-10 text-center">
-            <Server className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
-            <p className="text-sm text-slate-800 dark:text-slate-300 font-medium">
-              No backend servers configured
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              Add a Paper, Folia, or downstream server—or connect Management Bridge to import servers from Velocity automatically.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-                  <th className="py-3 px-5 font-medium">Node</th>
-                  <th className="py-3 px-3 font-medium">Endpoint</th>
-                  <th className="py-3 px-3 font-medium">Status</th>
-                  <th className="py-3 px-3 font-medium">Node Bridge</th>
-                  <th className="py-3 px-3 font-medium text-right">Players</th>
-                  <th className="py-3 px-3 font-medium text-right">Latency</th>
-                  <th className="py-3 px-5 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
-                {backends.map((node) => {
-                  const isPairingOpen = pairingNodeId === node.id;
-                  const nodeBridgeConnected = Boolean(node.nodeBridge?.connected);
-                  return (
-                    <tr
-                      key={node.id}
-                      className={`transition-colors ${
-                        isPairingOpen
-                          ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/25'
-                      }`}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
+                <th className="py-3 px-5 font-medium">Server</th>
+                <th className="py-3 px-3 font-medium">Type</th>
+                <th className="py-3 px-3 font-medium">Endpoint</th>
+                <th className="py-3 px-3 font-medium">Status</th>
+                <th className="py-3 px-3 font-medium">Bridge</th>
+                <th className="py-3 px-3 font-medium text-right">Players</th>
+                <th className="py-3 px-3 font-medium text-right">Latency</th>
+                <th className="py-3 px-5 font-medium text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
+              {/* Primary Velocity Proxy Row */}
+              <tr className="bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 transition-colors">
+                <td className="py-3.5 px-5">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    {proxyConfig.name}
+                  </div>
+                  <div className="text-xs text-slate-500 truncate max-w-[220px]">
+                    {proxyLastProbeError
+                      ? proxyLastProbeError
+                      : proxyConfig.motd || proxyConfig.version || 'Velocity Reverse Proxy'}
+                  </div>
+                </td>
+                <td className="py-3.5 px-3">
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    Velocity Proxy
+                  </span>
+                </td>
+                <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {proxyConfig.host}:{proxyConfig.port}
+                </td>
+                <td className="py-3.5 px-3">
+                  <span className={`text-xs font-medium ${proxyStatusDisplay.className}`}>
+                    {proxyStatusDisplay.label}
+                  </span>
+                </td>
+                <td className="py-3.5 px-3">
+                  <div
+                    className={`text-xs font-medium ${
+                      bridge.connected
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {bridge.connected ? 'Bridge Online' : 'Awaiting Bridge'}
+                  </div>
+                  {bridge.connected && bridge.proxyVersion && (
+                    <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                      {bridge.proxyVersion}
+                    </div>
+                  )}
+                </td>
+                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                  {proxyMetrics.onlinePlayers} / {proxyMetrics.maxPlayers}
+                </td>
+                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                  {proxyStatus === 'online' && proxyMetrics.avgLatencyMs > 0
+                    ? `${proxyMetrics.avgLatencyMs.toFixed(1)} ms`
+                    : '—'}
+                </td>
+                <td className="py-3.5 px-5 text-right">
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSetVelocityConfigOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <td className="py-3.5 px-5">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">
-                          {node.name}
-                        </div>
-                        <div className="text-xs text-slate-500 truncate max-w-[200px]">
-                          {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300">
-                        {node.host}:{node.port}
-                      </td>
-                      <td className="py-3.5 px-3">
-                        <span
-                          className={`text-xs font-medium ${
-                            node.status === 'online'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : node.status === 'degraded'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {node.status === 'online'
-                            ? 'Online'
+                      <Sliders className="w-3.5 h-3.5" />
+                      Velocity Config
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePingProxy}
+                      disabled={probingProxy}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${probingProxy ? 'animate-spin' : ''}`}
+                      />
+                      Ping
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onNavigateToBridge}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      Bridge
+                    </button>
+                  </div>
+                </td>
+              </tr>
+
+              {/* Standard Minecraft Backend Servers */}
+              {backends.map((node) => {
+                const isPairingOpen = pairingNodeId === node.id;
+                const nodeBridgeConnected = Boolean(node.nodeBridge?.connected);
+                return (
+                  <tr
+                    key={node.id}
+                    className={`transition-colors ${
+                      isPairingOpen
+                        ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/25'
+                    }`}
+                  >
+                    <td className="py-3.5 px-5">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        {node.name}
+                      </div>
+                      <div className="text-xs text-slate-500 truncate max-w-[220px]">
+                        {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        Minecraft Server
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      {node.host}:{node.port}
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <span
+                        className={`text-xs font-medium ${
+                          node.status === 'online'
+                            ? 'text-emerald-600 dark:text-emerald-400'
                             : node.status === 'degraded'
-                            ? 'Degraded'
-                            : 'Offline'}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-3">
-                        <div
-                          className={`text-xs font-medium ${
-                            nodeBridgeConnected
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-500 dark:text-slate-400'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {node.status === 'online'
+                          ? 'Online'
+                          : node.status === 'degraded'
+                          ? 'Degraded'
+                          : 'Offline'}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div
+                        className={`text-xs font-medium ${
+                          nodeBridgeConnected
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {nodeBridgeConnected ? 'Streaming Live' : 'Awaiting Node'}
+                      </div>
+                      {node.nodeBridge?.serverSoftware && (
+                        <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                          {node.nodeBridge.serverSoftware}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                      {node.onlinePlayers} / {node.maxPlayers}
+                    </td>
+                    <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                      {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
+                    </td>
+                    <td className="py-3.5 px-5 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSetVelocityConfigOpen(false);
+                            onSetServerConfigNodeId(node.id);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Sliders className="w-3.5 h-3.5" />
+                          Config
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openPairingFor(node.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            isPairingOpen
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700'
                           }`}
                         >
-                          {nodeBridgeConnected ? 'Streaming Live' : 'Awaiting Node'}
-                        </div>
-                        {node.nodeBridge?.serverSoftware && (
-                          <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
-                            {node.nodeBridge.serverSoftware}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {node.onlinePlayers} / {node.maxPlayers}
-                      </td>
-                      <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
-                      </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openPairingFor(node.id)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                              isPairingOpen
-                                ? 'bg-emerald-600 text-white'
-                                : 'text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700'
-                            }`}
-                          >
-                            <Link2 className="w-3.5 h-3.5" />
-                            Node Bridge
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handlePing(node.id)}
-                            disabled={busyId === node.id}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <RefreshCw
-                              className={`w-3.5 h-3.5 ${busyId === node.id ? 'animate-spin' : ''}`}
-                            />
-                            Ping
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveNode(node.id)}
-                            aria-label={`Remove ${node.name}`}
-                            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          <Link2 className="w-3.5 h-3.5" />
+                          Node Bridge
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePing(node.id)}
+                          disabled={busyId === node.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${busyId === node.id ? 'animate-spin' : ''}`}
+                          />
+                          Ping
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveNode(node.id)}
+                          aria-label={`Remove ${node.name}`}
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {backends.length === 0 && (
+          <div className="px-6 py-5 border-t border-slate-200/80 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+              <span>
+                No standard Minecraft servers registered yet. Add Paper, Spigot, Purpur, or Folia servers above—or pair Velocity Bridge to import them automatically.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(true)}
+              className="font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Add Minecraft Server
+            </button>
           </div>
         )}
       </div>
@@ -733,7 +949,7 @@ export function BackendNodesPanel({
               2. Place the JAR in <span className="font-mono">plugins/</span> and copy the pre-filled <span className="font-mono">config.yml</span> to <span className="font-mono">plugins/VelocityManagerNodeBridge/config.yml</span>. Ensure the URL uses your VelocityManager WireGuard or LAN address.
             </p>
             <p>
-              3. Restart {pairingNode.name}. Live console logs and command execution will activate immediately inside the <span className="font-medium">Console</span> tab.
+              3. Restart {pairingNode.name}. Live console logs, remote command execution, and config file editing (<span className="font-mono">server.properties</span>, <span className="font-mono">bukkit.yml</span>, <span className="font-mono">spigot.yml</span>, Paper configs) will activate immediately.
             </p>
           </div>
         </div>

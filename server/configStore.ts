@@ -33,13 +33,24 @@ export interface PersistedBridgeConfig {
   rotatedAt?: number;
 }
 
+export interface PersistedTelemetryStorageConfig {
+  sqliteEnabled: boolean;
+  retentionHours: number;
+}
+
 export interface PersistedAppConfig {
   auth: PersistedAuthConfig;
   proxy: PersistedProxyConfig;
   backends: PersistedBackendConfig[];
   bridge?: PersistedBridgeConfig;
+  telemetryStorage?: PersistedTelemetryStorageConfig;
   updatedAt: number;
 }
+
+export const DEFAULT_TELEMETRY_STORAGE: PersistedTelemetryStorageConfig = {
+  sqliteEnabled: true,
+  retentionHours: 24,
+};
 
 export function generateBridgeToken(): string {
   return `vm_br_${crypto.randomBytes(24).toString('base64url')}`;
@@ -136,7 +147,11 @@ export async function loadAppConfig(): Promise<PersistedAppConfig | null> {
     const normalized: PersistedAppConfig = {
       ...parsed,
       backends: backendsWithTokens,
+      telemetryStorage: normalizeTelemetryStorage(parsed.telemetryStorage),
     };
+    if (!parsed.telemetryStorage) {
+      mutated = true;
+    }
     if (!normalized.bridge?.token) {
       normalized.bridge = {
         token: generateBridgeToken(),
@@ -152,6 +167,23 @@ export async function loadAppConfig(): Promise<PersistedAppConfig | null> {
   } catch {
     return null;
   }
+}
+
+export function normalizeTelemetryStorage(
+  raw?: Partial<PersistedTelemetryStorageConfig> | null
+): PersistedTelemetryStorageConfig {
+  const sqliteEnabled =
+    raw && typeof raw.sqliteEnabled === 'boolean'
+      ? raw.sqliteEnabled
+      : DEFAULT_TELEMETRY_STORAGE.sqliteEnabled;
+  const rawHours = Number(raw?.retentionHours ?? DEFAULT_TELEMETRY_STORAGE.retentionHours);
+  const retentionHours = Number.isFinite(rawHours)
+    ? Math.min(Math.max(Math.trunc(rawHours), 1), 720)
+    : DEFAULT_TELEMETRY_STORAGE.retentionHours;
+  return {
+    sqliteEnabled,
+    retentionHours,
+  };
 }
 
 function ensureBackendTokens(
@@ -183,6 +215,7 @@ export function createInitialConfig(config: PersistedAppConfig): Promise<Persist
     const withBridge: PersistedAppConfig = {
       ...config,
       backends: ensureBackendTokens(config.backends || []),
+      telemetryStorage: normalizeTelemetryStorage(config.telemetryStorage),
       bridge: config.bridge?.token
         ? config.bridge
         : {
@@ -192,6 +225,27 @@ export function createInitialConfig(config: PersistedAppConfig): Promise<Persist
     };
     await writeAtomicConfig(withBridge);
     return withBridge;
+  });
+}
+
+export function updateTelemetryStorageConfig(
+  patch: Partial<PersistedTelemetryStorageConfig>
+): Promise<PersistedAppConfig | null> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (!existing) return null;
+    const current = normalizeTelemetryStorage(existing.telemetryStorage);
+    const nextStorage = normalizeTelemetryStorage({
+      ...current,
+      ...patch,
+    });
+    const next: PersistedAppConfig = {
+      ...existing,
+      telemetryStorage: nextStorage,
+      updatedAt: Date.now(),
+    };
+    await writeAtomicConfig(next);
+    return next;
   });
 }
 

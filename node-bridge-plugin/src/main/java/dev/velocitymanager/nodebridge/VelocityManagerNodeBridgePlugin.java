@@ -1,6 +1,7 @@
 package dev.velocitymanager.nodebridge;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.logging.log4j.Level;
@@ -14,13 +15,22 @@ import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -32,6 +42,82 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
     private static final Gson GSON = new Gson();
     private static final String APPENDER_NAME = "VelocityManagerNodeBridgeAppender";
     private static final int MAX_BUFFERED_LOGS = 120;
+    private static final int MAX_CONFIG_BYTES = 512 * 1024;
+
+    private record ConfigFileSpec(
+        String path,
+        String backupFileName,
+        String label,
+        String format,
+        String description
+    ) {}
+
+    private static final Map<String, ConfigFileSpec> ALLOWED_CONFIG_FILES;
+
+    static {
+        Map<String, ConfigFileSpec> specs = new LinkedHashMap<>();
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "server.properties",
+            "server.properties.bak",
+            "Server Properties",
+            "properties",
+            "Core server gameplay, world generation, network, and security settings"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "config/paper-global.yml",
+            "config__paper-global.yml.bak",
+            "Paper Global",
+            "yaml",
+            "Velocity forwarding, packet limiters, watchdog, and global Paper settings"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "config/paper-world-defaults.yml",
+            "config__paper-world-defaults.yml.bak",
+            "Paper World Defaults",
+            "yaml",
+            "Default chunk, entity, hopper, and gameplay rules applied across worlds"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "bukkit.yml",
+            "bukkit.yml.bak",
+            "Bukkit Config",
+            "yaml",
+            "Spawn limits, end dimension toggle, ticks-per-spawn, and query plugins"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "spigot.yml",
+            "spigot.yml.bak",
+            "Spigot Config",
+            "yaml",
+            "BungeeCord forwarding flag, entity activation ranges, and item merge radii"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "purpur.yml",
+            "purpur.yml.bak",
+            "Purpur Config",
+            "yaml",
+            "Purpur-specific entity, block, and gameplay customization settings"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "pufferfish.yml",
+            "pufferfish.yml.bak",
+            "Pufferfish Config",
+            "yaml",
+            "Pufferfish async mob/entity optimization settings"
+        ));
+        registerConfigSpec(specs, new ConfigFileSpec(
+            "paper.yml",
+            "paper.yml.bak",
+            "Legacy Paper Config",
+            "yaml",
+            "Legacy Paper configuration file (Minecraft 1.18.2 and earlier)"
+        ));
+        ALLOWED_CONFIG_FILES = Collections.unmodifiableMap(specs);
+    }
+
+    private static void registerConfigSpec(Map<String, ConfigFileSpec> map, ConfigFileSpec spec) {
+        map.put(spec.path(), spec);
+    }
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "velocitymanager-node-bridge");
@@ -48,6 +134,9 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final Deque<JsonObject> pendingLogQueue = new ArrayDeque<>();
 
+    private Path serverRoot;
+    private Path backupDir;
+
     private volatile WebSocket socket;
     private volatile String bridgeUrl = "";
     private volatile String nodeToken = "";
@@ -58,6 +147,13 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
     public void onEnable() {
         saveDefaultConfig();
         reloadConfig();
+
+        try {
+            this.serverRoot = Paths.get("").toAbsolutePath().normalize().toRealPath();
+        } catch (IOException ex) {
+            this.serverRoot = Paths.get("").toAbsolutePath().normalize();
+        }
+        this.backupDir = getDataFolder().toPath().toAbsolutePath().normalize().resolve("config-backups");
 
         this.bridgeUrl = getConfig().getString("bridge-url", "").trim();
         this.nodeToken = getConfig().getString("node-token", "").trim();
@@ -229,34 +325,256 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
             ? msg.getAsJsonObject("params")
             : new JsonObject();
 
-        if (!"command.execute".equals(action)) {
-            sendRpcResult(id, false, "Unsupported node bridge action: " + action);
-            return;
-        }
+        try {
+            switch (action) {
+                case "command.execute" -> {
+                    String command = params.has("command") ? params.get("command").getAsString().trim() : "";
+                    if (command.isEmpty()) {
+                        sendRpcResult(id, false, "Command cannot be empty");
+                        return;
+                    }
+                    String cleanCmd = command.startsWith("/") ? command.substring(1).trim() : command;
+                    if (cleanCmd.isEmpty()) {
+                        sendRpcResult(id, false, "Command cannot be empty");
+                        return;
+                    }
 
-        String command = params.has("command") ? params.get("command").getAsString().trim() : "";
-        if (command.isEmpty()) {
-            sendRpcResult(id, false, "Command cannot be empty");
-            return;
-        }
-        String cleanCmd = command.startsWith("/") ? command.substring(1).trim() : command;
-        if (cleanCmd.isEmpty()) {
-            sendRpcResult(id, false, "Command cannot be empty");
-            return;
-        }
+                    runOnServerThread(() -> {
+                        try {
+                            boolean executed = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cleanCmd);
+                            sendRpcResult(
+                                id,
+                                executed,
+                                executed ? "Dispatched command: " + cleanCmd : "Unknown or rejected command: " + cleanCmd
+                            );
+                        } catch (Throwable ex) {
+                            sendRpcResult(id, false, "Command execution failed: " + ex.getMessage());
+                        }
+                    });
+                }
 
-        runOnServerThread(() -> {
-            try {
-                boolean executed = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cleanCmd);
-                sendRpcResult(
-                    id,
-                    executed,
-                    executed ? "Dispatched command: " + cleanCmd : "Unknown or rejected command: " + cleanCmd
-                );
-            } catch (Throwable ex) {
-                sendRpcResult(id, false, "Command execution failed: " + ex.getMessage());
+                case "config.list" -> handleConfigList(id);
+
+                case "config.read" -> {
+                    ConfigFileSpec spec = resolveAllowedSpec(params);
+                    if (spec == null) {
+                        sendRpcResult(id, false, "Requested config file is not in the server config allowlist");
+                        return;
+                    }
+                    handleConfigRead(id, spec);
+                }
+
+                case "config.write" -> {
+                    ConfigFileSpec spec = resolveAllowedSpec(params);
+                    if (spec == null) {
+                        sendRpcResult(id, false, "Requested config file is not in the server config allowlist");
+                        return;
+                    }
+                    if (!params.has("content") || !params.get("content").isJsonPrimitive()) {
+                        sendRpcResult(id, false, "Config content is required");
+                        return;
+                    }
+                    handleConfigWrite(id, spec, params.get("content").getAsString());
+                }
+
+                case "config.restore" -> {
+                    ConfigFileSpec spec = resolveAllowedSpec(params);
+                    if (spec == null) {
+                        sendRpcResult(id, false, "Requested config file is not in the server config allowlist");
+                        return;
+                    }
+                    handleConfigRestore(id, spec);
+                }
+
+                default -> sendRpcResult(id, false, "Unsupported node bridge action: " + action);
             }
-        });
+        } catch (Exception ex) {
+            sendRpcResult(id, false, ex.getMessage() != null ? ex.getMessage() : "Node bridge action failed");
+        }
+    }
+
+    private ConfigFileSpec resolveAllowedSpec(JsonObject params) {
+        if (!params.has("path") || !params.get("path").isJsonPrimitive()) {
+            return null;
+        }
+        String rawPath = params.get("path").getAsString().trim();
+        return ALLOWED_CONFIG_FILES.get(rawPath);
+    }
+
+    private Path resolveConfinedConfigPath(ConfigFileSpec spec) throws IOException {
+        Path resolved = serverRoot.resolve(spec.path()).normalize();
+        if (!resolved.startsWith(serverRoot)) {
+            throw new SecurityException("Config path escapes server root");
+        }
+        if (Files.isSymbolicLink(resolved)) {
+            throw new SecurityException("Symbolic link config files are not permitted");
+        }
+        if (Files.exists(resolved)) {
+            Path realTarget = resolved.toRealPath();
+            if (!realTarget.startsWith(serverRoot)) {
+                throw new SecurityException("Config target resolves outside server root");
+            }
+        } else {
+            Path parent = resolved.getParent();
+            if (parent != null && Files.exists(parent)) {
+                Path realParent = parent.toRealPath();
+                if (!realParent.startsWith(serverRoot)) {
+                    throw new SecurityException("Config parent resolves outside server root");
+                }
+            }
+        }
+        return resolved;
+    }
+
+    private Path resolveConfinedBackupPath(ConfigFileSpec spec) {
+        Path resolved = backupDir.resolve(spec.backupFileName()).normalize();
+        if (!resolved.startsWith(backupDir)) {
+            throw new SecurityException("Backup path escapes plugin backup directory");
+        }
+        return resolved;
+    }
+
+    private void handleConfigList(String id) throws IOException {
+        JsonArray files = new JsonArray();
+        for (ConfigFileSpec spec : ALLOWED_CONFIG_FILES.values()) {
+            Path target;
+            try {
+                target = resolveConfinedConfigPath(spec);
+            } catch (SecurityException ignored) {
+                continue;
+            }
+            if (!Files.exists(target) || !Files.isRegularFile(target)) {
+                continue;
+            }
+            Path backup = resolveConfinedBackupPath(spec);
+            boolean hasBackup = Files.exists(backup) && Files.isRegularFile(backup);
+
+            JsonObject entry = new JsonObject();
+            entry.addProperty("path", spec.path());
+            entry.addProperty("label", spec.label());
+            entry.addProperty("format", spec.format());
+            entry.addProperty("description", spec.description());
+            entry.addProperty("sizeBytes", Files.size(target));
+            entry.addProperty("lastModifiedAt", Files.getLastModifiedTime(target).toMillis());
+            entry.addProperty("hasBackup", hasBackup);
+            if (hasBackup) {
+                entry.addProperty("backupUpdatedAt", Files.getLastModifiedTime(backup).toMillis());
+            } else {
+                entry.add("backupUpdatedAt", com.google.gson.JsonNull.INSTANCE);
+            }
+            files.add(entry);
+        }
+
+        JsonObject data = new JsonObject();
+        data.add("files", files);
+        data.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getVersion());
+        sendRpcResult(id, true, "Listed server configuration files", data);
+    }
+
+    private void handleConfigRead(String id, ConfigFileSpec spec) throws IOException {
+        Path target = resolveConfinedConfigPath(spec);
+        if (!Files.exists(target) || !Files.isRegularFile(target)) {
+            sendRpcResult(id, false, spec.path() + " was not found in the server directory");
+            return;
+        }
+        long size = Files.size(target);
+        if (size > MAX_CONFIG_BYTES) {
+            sendRpcResult(id, false, spec.path() + " exceeds maximum allowed size (512 KB)");
+            return;
+        }
+        String content = Files.readString(target, StandardCharsets.UTF_8);
+        JsonObject data = buildConfigPayload(spec, target, content);
+        sendRpcResult(id, true, "Loaded " + spec.path(), data);
+    }
+
+    private void handleConfigWrite(String id, ConfigFileSpec spec, String nextContent) throws IOException {
+        byte[] encoded = nextContent.getBytes(StandardCharsets.UTF_8);
+        if (encoded.length == 0 || encoded.length > MAX_CONFIG_BYTES) {
+            sendRpcResult(id, false, spec.path() + " content must be between 1 byte and 512 KB");
+            return;
+        }
+        if (nextContent.indexOf('\0') >= 0) {
+            sendRpcResult(id, false, spec.path() + " contains invalid null bytes");
+            return;
+        }
+
+        Path target = resolveConfinedConfigPath(spec);
+        Path parent = target.getParent();
+        if (parent != null && !Files.exists(parent)) {
+            Files.createDirectories(parent);
+            if (!parent.toRealPath().startsWith(serverRoot)) {
+                throw new SecurityException("Config directory escapes server root");
+            }
+        }
+
+        Path backup = resolveConfinedBackupPath(spec);
+        Files.createDirectories(backupDir);
+        if (Files.exists(target) && Files.isRegularFile(target)) {
+            Files.copy(target, backup, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        String tmpName = target.getFileName().toString() + ".vm.tmp";
+        Path tmpFile = target.resolveSibling(tmpName).normalize();
+        if (!tmpFile.startsWith(serverRoot)) {
+            throw new SecurityException("Temporary config path escapes server root");
+        }
+        Files.write(tmpFile, encoded);
+        Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING);
+
+        JsonObject data = buildConfigPayload(spec, target, nextContent);
+        sendRpcResult(id, true, "Saved " + spec.path() + " (previous copy backed up)", data);
+    }
+
+    private void handleConfigRestore(String id, ConfigFileSpec spec) throws IOException {
+        Path target = resolveConfinedConfigPath(spec);
+        Path backup = resolveConfinedBackupPath(spec);
+        if (!Files.exists(backup) || !Files.isRegularFile(backup)) {
+            sendRpcResult(id, false, "No backup exists yet for " + spec.path());
+            return;
+        }
+        long backupSize = Files.size(backup);
+        if (backupSize == 0 || backupSize > MAX_CONFIG_BYTES) {
+            sendRpcResult(id, false, "Backup file for " + spec.path() + " is empty or exceeds 512 KB");
+            return;
+        }
+
+        String backupContent = Files.readString(backup, StandardCharsets.UTF_8);
+        String tmpName = target.getFileName().toString() + ".vm.tmp";
+        Path tmpFile = target.resolveSibling(tmpName).normalize();
+        if (!tmpFile.startsWith(serverRoot)) {
+            throw new SecurityException("Temporary config path escapes server root");
+        }
+        Files.writeString(tmpFile, backupContent, StandardCharsets.UTF_8);
+        Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING);
+
+        JsonObject data = buildConfigPayload(spec, target, backupContent);
+        sendRpcResult(id, true, "Restored " + spec.path() + " from backup", data);
+    }
+
+    private JsonObject buildConfigPayload(ConfigFileSpec spec, Path target, String content) throws IOException {
+        Path backup = resolveConfinedBackupPath(spec);
+        boolean hasBackup = Files.exists(backup) && Files.isRegularFile(backup);
+
+        JsonObject data = new JsonObject();
+        data.addProperty("path", spec.path());
+        data.addProperty("label", spec.label());
+        data.addProperty("format", spec.format());
+        data.addProperty("description", spec.description());
+        data.addProperty("content", content);
+        data.addProperty("hasBackup", hasBackup);
+        if (hasBackup) {
+            data.addProperty("backupUpdatedAt", Files.getLastModifiedTime(backup).toMillis());
+        } else {
+            data.add("backupUpdatedAt", com.google.gson.JsonNull.INSTANCE);
+        }
+        if (Files.exists(target)) {
+            data.addProperty("lastModifiedAt", Files.getLastModifiedTime(target).toMillis());
+            data.addProperty("sizeBytes", Files.size(target));
+        } else {
+            data.addProperty("lastModifiedAt", System.currentTimeMillis());
+            data.addProperty("sizeBytes", content.getBytes(StandardCharsets.UTF_8).length);
+        }
+        return data;
     }
 
     private void runOnServerThread(Runnable task) {
@@ -273,11 +591,18 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
     }
 
     private void sendRpcResult(String id, boolean ok, String message) {
+        sendRpcResult(id, ok, message, null);
+    }
+
+    private void sendRpcResult(String id, boolean ok, String message, JsonObject data) {
         JsonObject res = new JsonObject();
         res.addProperty("type", "node:rpc:result");
         res.addProperty("id", id);
         res.addProperty("ok", ok);
         res.addProperty("message", message);
+        if (data != null) {
+            res.add("data", data);
+        }
         sendJson(res);
     }
 

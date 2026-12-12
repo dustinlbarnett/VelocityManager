@@ -1,11 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowUpCircle,
   Check,
   CheckCircle2,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -15,18 +14,29 @@ import {
   RefreshCw,
   Server,
 } from 'lucide-react';
-import type { VelocityDashboardState } from '../types/velocity';
+import type { LatencyHistoryQueryResponse, VelocityDashboardState } from '../types/velocity';
 import { LatencyChart } from './LatencyChart';
 
 interface OverviewPanelProps {
   state: VelocityDashboardState;
+  onProbeProxy: () => Promise<unknown>;
   onPingNode: (id: string) => Promise<unknown>;
   onCheckAllUpdates: () => Promise<unknown>;
   onUpdatePlugin: (slug: string) => Promise<unknown>;
   onNavigate: (tab: 'nodes' | 'players' | 'plugins' | 'config') => void;
   onRevealBridgeToken: () => Promise<{ token: string; bridgeUrl: string }>;
   onDownloadBridgeAsset: (kind: 'jar' | 'bundle' | 'config', filename: string) => Promise<void>;
+  onFetchLatencyHistory: (serverId: string, rangeMinutes: number) => Promise<LatencyHistoryQueryResponse>;
 }
+
+const ONE_MINUTE_MS = 60_000;
+const RANGE_OPTIONS: Array<{ minutes: number; label: string; titleLabel: string }> = [
+  { minutes: 1, label: '1m', titleLabel: 'Last 1 Minute' },
+  { minutes: 15, label: '15m', titleLabel: 'Last 15 Minutes' },
+  { minutes: 60, label: '1h', titleLabel: 'Last 1 Hour' },
+  { minutes: 1440, label: '24h', titleLabel: 'Last 24 Hours' },
+  { minutes: 10080, label: '7d', titleLabel: 'Last 7 Days' },
+];
 
 export function formatUptime(seconds: number): string {
   if (seconds <= 0) return '0s';
@@ -41,12 +51,14 @@ export function formatUptime(seconds: number): string {
 
 export function OverviewPanel({
   state,
+  onProbeProxy,
   onPingNode,
   onCheckAllUpdates,
   onUpdatePlugin,
   onNavigate,
   onRevealBridgeToken,
   onDownloadBridgeAsset,
+  onFetchLatencyHistory,
 }: OverviewPanelProps) {
   const {
     config,
@@ -62,13 +74,69 @@ export function OverviewPanel({
     velocityUpdate,
     lastProbeError,
     bridge,
+    telemetryStorage,
   } = state;
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatingSlug, setUpdatingSlug] = useState<string | null>(null);
+  const [probingProxy, setProbingProxy] = useState(false);
+  const [pingingNodeId, setPingingNodeId] = useState<string | null>(null);
   const [copiedItem, setCopiedItem] = useState<'url' | 'token' | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [downloadingKind, setDownloadingKind] = useState<'jar' | 'bundle' | 'config' | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [selectedLatencyServer, setSelectedLatencyServer] = useState<string>('all');
+  const [selectedRangeMinutes, setSelectedRangeMinutes] = useState<number>(1);
+  const [queriedLatency, setQueriedLatency] = useState<LatencyHistoryQueryResponse | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 10_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Reset server filter cleanly if a previously selected backend server was removed
+  useEffect(() => {
+    if (
+      selectedLatencyServer !== 'all' &&
+      selectedLatencyServer !== '__proxy__' &&
+      !backends.some((b) => b.id === selectedLatencyServer)
+    ) {
+      setSelectedLatencyServer('all');
+    }
+  }, [backends, selectedLatencyServer]);
+
+  const sqliteEnabled = telemetryStorage?.sqliteEnabled ?? true;
+
+  // Query SQLite latency history whenever SQLite is active (or user selects a specific backend/window)
+  useEffect(() => {
+    const shouldUseLiveBufferOnly =
+      selectedLatencyServer === '__proxy__' && selectedRangeMinutes === 1;
+    if (shouldUseLiveBufferOnly || !sqliteEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    onFetchLatencyHistory(selectedLatencyServer, selectedRangeMinutes)
+      .then((res) => {
+        if (!cancelled) {
+          setQueriedLatency(res);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    sqliteEnabled,
+    selectedLatencyServer,
+    selectedRangeMinutes,
+    lastProbeAt,
+    backends.length,
+    onFetchLatencyHistory,
+  ]);
 
   const outdatedPlugins = plugins.filter((p) => p.updateAvailable);
   const hasAnyOutdated = velocityUpdate.outdated || outdatedPlugins.length > 0;
@@ -105,27 +173,135 @@ export function OverviewPanel({
     }
   };
 
-  const statusMeta = {
-    online: {
-      label: bridge.connected ? 'Managed · Online' : 'Port Reachable',
-      color: 'text-emerald-600 dark:text-emerald-400',
-      Icon: CheckCircle2,
-    },
-    pending: { label: 'Awaiting Check', color: 'text-amber-600 dark:text-amber-400', Icon: Clock },
-    paused: { label: 'Checks Paused', color: 'text-slate-600 dark:text-slate-400', Icon: PauseCircle },
-    unreachable: { label: 'Unreachable', color: 'text-rose-600 dark:text-rose-400', Icon: AlertTriangle },
-  }[status];
+  const handlePingProxy = async () => {
+    setProbingProxy(true);
+    try {
+      await onProbeProxy();
+      setNowMs(Date.now());
+    } finally {
+      setProbingProxy(false);
+    }
+  };
 
-  const StatusIcon = statusMeta.Icon;
-  const capacityPct =
-    metrics.maxPlayers > 0
-      ? Math.min(100, Math.round((metrics.onlinePlayers / metrics.maxPlayers) * 100))
-      : 0;
+  const handlePingBackend = async (id: string) => {
+    setPingingNodeId(id);
+    try {
+      await onPingNode(id);
+      setNowMs(Date.now());
+    } finally {
+      setPingingNodeId(null);
+    }
+  };
+
+  // Fleet-wide server status across Velocity proxy + all added Minecraft servers
+  const totalServersCount = 1 + backends.length;
+  const velocityReachable = status === 'online';
   const onlineBackendsCount = backends.filter((b) => b.status === 'online').length;
+  const degradedBackendsCount = backends.filter((b) => b.status === 'degraded').length;
+  const reachableBackendsCount = onlineBackendsCount + degradedBackendsCount;
+  const onlineServersCount = (velocityReachable ? 1 : 0) + reachableBackendsCount;
+  const offlineServersCount = totalServersCount - onlineServersCount;
+
+  const fleetStatusMeta = (() => {
+    if (onlineServersCount === totalServersCount) {
+      return {
+        label: 'All Online',
+        color: 'text-emerald-600 dark:text-emerald-400',
+        Icon: CheckCircle2,
+      };
+    }
+    if (status === 'paused' && backends.length === 0) {
+      return {
+        label: 'Paused',
+        color: 'text-slate-600 dark:text-slate-400',
+        Icon: PauseCircle,
+      };
+    }
+    if (onlineServersCount > 0) {
+      return {
+        label: 'Partial Online',
+        color: 'text-amber-600 dark:text-amber-400',
+        Icon: AlertTriangle,
+      };
+    }
+    return {
+      label: status === 'pending' ? 'Checking' : 'Offline',
+      color: status === 'pending' ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400',
+      Icon: status === 'pending' ? RefreshCw : AlertTriangle,
+    };
+  })();
+  const FleetStatusIcon = fleetStatusMeta.Icon;
+
+  // Total connected players across proxy / added servers without double-counting proxied players
   const backendPlayersTotal = backends.reduce(
     (sum, b) => sum + (b.status !== 'offline' ? b.onlinePlayers : 0),
     0
   );
+  const backendMaxTotal = backends.reduce((sum, b) => sum + (b.maxPlayers || 0), 0);
+  const totalConnectedPlayers =
+    status === 'online'
+      ? Math.max(metrics.onlinePlayers, backendPlayersTotal)
+      : backendPlayersTotal;
+  const totalMaxPlayers =
+    metrics.maxPlayers > 0 ? metrics.maxPlayers : backendMaxTotal;
+  const capacityPct =
+    totalMaxPlayers > 0
+      ? Math.min(100, Math.round((totalConnectedPlayers / totalMaxPlayers) * 100))
+      : 0;
+
+  // Bridge connections across Velocity + added Minecraft servers
+  const connectedNodeBridges = backends.filter((b) => b.nodeBridge?.connected).length;
+  const connectedBridgesCount = (bridge.connected ? 1 : 0) + connectedNodeBridges;
+
+  // Last 1 minute latency calculation (60-second rolling window)
+  const lastMinuteSamples = useMemo(() => {
+    const referenceNow = Math.max(nowMs, lastProbeAt ?? 0);
+    const cutoff = referenceNow - ONE_MINUTE_MS;
+    return latencyHistory.filter((pt) => pt.timestamp >= cutoff);
+  }, [latencyHistory, nowMs, lastProbeAt]);
+
+  const lastMinuteStats = useMemo(() => {
+    if (lastMinuteSamples.length > 0) {
+      const avg =
+        lastMinuteSamples.reduce((sum, pt) => sum + pt.avgMs, 0) / lastMinuteSamples.length;
+      const sorted = [...lastMinuteSamples].map((pt) => pt.avgMs).sort((a, b) => a - b);
+      const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? avg;
+      const peak = sorted[sorted.length - 1] ?? avg;
+      return {
+        avg,
+        p95,
+        peak,
+        source: 'proxy' as const,
+        sampleCount: lastMinuteSamples.length,
+      };
+    }
+
+    const onlineServerLatencies = backends
+      .filter((b) => b.status !== 'offline' && b.latencyMs > 0)
+      .map((b) => b.latencyMs);
+
+    if (onlineServerLatencies.length > 0) {
+      const avg =
+        onlineServerLatencies.reduce((sum, ms) => sum + ms, 0) / onlineServerLatencies.length;
+      const peak = Math.max(...onlineServerLatencies);
+      return {
+        avg,
+        p95: peak,
+        peak,
+        source: 'servers' as const,
+        sampleCount: onlineServerLatencies.length,
+      };
+    }
+
+    return null;
+  }, [lastMinuteSamples, backends]);
+
+  const proxyStatusRow = {
+    online: { label: 'Online', className: 'text-emerald-600 dark:text-emerald-400' },
+    pending: { label: 'Checking', className: 'text-amber-600 dark:text-amber-400' },
+    paused: { label: 'Paused', className: 'text-slate-500 dark:text-slate-400' },
+    unreachable: { label: 'Offline', className: 'text-rose-600 dark:text-rose-400' },
+  }[status];
 
   return (
     <div className="space-y-6">
@@ -147,7 +323,7 @@ export function OverviewPanel({
               onClick={() => onNavigate('config')}
               className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Open Server & Bridge →
+              Open Server &amp; Bridge →
             </button>
           </div>
 
@@ -214,7 +390,7 @@ export function OverviewPanel({
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>
-              Managed Velocity server unreachable at <span className="font-mono">{config.host}:{config.port}</span>: {lastProbeError}
+              Velocity proxy unreachable at <span className="font-mono">{config.host}:{config.port}</span>: {lastProbeError}
             </span>
           </div>
           <button
@@ -222,7 +398,7 @@ export function OverviewPanel({
             onClick={() => onNavigate('config')}
             className="text-xs font-medium text-rose-800 dark:text-rose-200 underline underline-offset-4 hover:text-rose-950 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Server & Bridge
+            Server &amp; Bridge
           </button>
         </div>
       )}
@@ -231,23 +407,37 @@ export function OverviewPanel({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Server Status</span>
-            <span className="font-mono">{bridge.connected ? 'Bridge' : 'Health Check'}</span>
+            <span>Servers Online</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('nodes')}
+              className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
+            >
+              Manage Servers
+            </button>
           </div>
-          <div className="mt-2.5 flex items-center gap-2">
-            <StatusIcon className={`w-5 h-5 ${statusMeta.color}`} />
-            <span className={`text-xl font-semibold ${statusMeta.color}`}>{statusMeta.label}</span>
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+              <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100">
+                {onlineServersCount}
+              </span>
+              <span className="text-sm text-slate-500">/ {totalServersCount}</span>
+            </div>
+            <span className={`inline-flex items-center gap-1 text-xs font-medium ${fleetStatusMeta.color}`}>
+              <FleetStatusIcon className="w-3.5 h-3.5 shrink-0" />
+              {fleetStatusMeta.label}
+            </span>
           </div>
-          <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums truncate">
-            {status === 'online'
-              ? `Online ${formatUptime(uptimeSeconds)} · ${config.host}:${config.port}`
-              : `${config.host}:${config.port}`}
+          <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 truncate">
+            Velocity: {proxyStatusRow.label} · {backends.length} Minecraft{' '}
+            {backends.length === 1 ? 'server' : 'servers'}
+            {degradedBackendsCount > 0 ? ` · ${degradedBackendsCount} degraded` : ''}
           </div>
         </div>
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Connected Players</span>
+            <span>Total Connected Players</span>
             <button
               type="button"
               onClick={() => onNavigate('players')}
@@ -257,8 +447,10 @@ export function OverviewPanel({
             </button>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
-            <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100">{metrics.onlinePlayers}</span>
-            <span className="text-sm text-slate-500">/ {metrics.maxPlayers}</span>
+            <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100">
+              {totalConnectedPlayers}
+            </span>
+            <span className="text-sm text-slate-500">/ {totalMaxPlayers}</span>
           </div>
           <div className="mt-3 flex items-center gap-3">
             <div className="flex-1 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
@@ -267,141 +459,431 @@ export function OverviewPanel({
                 style={{ width: `${capacityPct}%` }}
               />
             </div>
-            <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">{capacityPct}%</span>
+            <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+              {capacityPct}%
+            </span>
           </div>
         </div>
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Measured SLP RTT</span>
+            <span>Latency (Last 1m)</span>
             <span className="font-mono tabular-nums">
-              {latencyHistory.length} {latencyHistory.length === 1 ? 'sample' : 'samples'}
+              {lastMinuteStats
+                ? `${lastMinuteStats.sampleCount} ${
+                    lastMinuteStats.source === 'proxy'
+                      ? lastMinuteStats.sampleCount === 1
+                        ? 'sample'
+                        : 'samples'
+                      : lastMinuteStats.sampleCount === 1
+                      ? 'server'
+                      : 'servers'
+                  }`
+                : 'No samples'}
             </span>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
             <span
               className={`text-2xl font-semibold ${
-                metrics.avgLatencyMs > 100
+                !lastMinuteStats
+                  ? 'text-slate-900 dark:text-slate-100'
+                  : lastMinuteStats.avg > 100
                   ? 'text-rose-600 dark:text-rose-400'
-                  : metrics.avgLatencyMs > 60
+                  : lastMinuteStats.avg > 60
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-slate-900 dark:text-slate-100'
               }`}
             >
-              {metrics.avgLatencyMs > 0 ? metrics.avgLatencyMs.toFixed(1) : '—'}
+              {lastMinuteStats ? lastMinuteStats.avg.toFixed(1) : '—'}
             </span>
-            {metrics.avgLatencyMs > 0 && (
+            {lastMinuteStats && (
               <span className="text-sm text-slate-500 dark:text-slate-400">ms</span>
             )}
           </div>
           <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-            P50 {metrics.p50LatencyMs.toFixed(1)}ms · P95 {metrics.p95LatencyMs.toFixed(1)}ms
+            {lastMinuteStats
+              ? `P95 ${lastMinuteStats.p95.toFixed(1)}ms · Peak ${lastMinuteStats.peak.toFixed(1)}ms`
+              : 'Waiting for 1-minute latency window'}
           </div>
         </div>
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span>Backend Nodes</span>
+            <span>Bridge Connections</span>
             <button
               type="button"
-              onClick={() => onNavigate('nodes')}
+              onClick={() => onNavigate('config')}
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
             >
-              Manage
+              Server &amp; Bridge
             </button>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
             <span className="text-2xl font-semibold text-slate-900 dark:text-slate-100">
-              {onlineBackendsCount}
+              {connectedBridgesCount}
             </span>
-            <span className="text-sm text-slate-500">/ {backends.length} online</span>
+            <span className="text-sm text-slate-500">/ {totalServersCount} paired</span>
           </div>
-          <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-            {backends.length === 0
-              ? 'No backend nodes added'
-              : `${backendPlayersTotal} backend players reported`}
+          <div className="mt-3 text-xs text-slate-600 dark:text-slate-400 truncate">
+            Velocity: {bridge.connected ? 'Online' : 'Offline'} · Nodes: {connectedNodeBridges}/{backends.length}
           </div>
         </div>
       </div>
 
-      {/* Focal Anchor: Real-Time Latency Telemetry + Probed Endpoint Diagnostics */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-8">
-          <LatencyChart data={latencyHistory} isOffline={status === 'paused'} />
+      {/* Primary Fleet Status Section: Velocity + All Added Minecraft Servers */}
+      <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Server Status
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Live health, player count, bridge link, and latest response time for every configured server
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs">
+            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+              {onlineServersCount} online · {offlineServersCount} offline
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('nodes')}
+              className="font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Servers →
+            </button>
+          </div>
         </div>
 
-        <div className="lg:col-span-4 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Velocity Server Snapshot</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
-              {config.version || 'Waiting for Velocity bridge or health check'}
-            </p>
-
-            <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800/80 text-sm">
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Median RTT (P50)</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics.p50LatencyMs > 0 ? `${metrics.p50LatencyMs.toFixed(1)} ms` : '—'}
-                </span>
-              </div>
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Tail RTT (P95 / P99)</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics.p95LatencyMs > 0
-                    ? `${metrics.p95LatencyMs.toFixed(1)} / ${metrics.p99LatencyMs.toFixed(1)} ms`
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
+                <th className="py-3 px-5 font-medium">Server</th>
+                <th className="py-3 px-3 font-medium">Type</th>
+                <th className="py-3 px-3 font-medium">Endpoint</th>
+                <th className="py-3 px-3 font-medium">Status</th>
+                <th className="py-3 px-3 font-medium">Bridge</th>
+                <th className="py-3 px-3 font-medium text-right">Players</th>
+                <th className="py-3 px-3 font-medium text-right">Latency</th>
+                <th className="py-3 px-5 font-medium text-right">Check</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
+              {/* Velocity Proxy Row */}
+              <tr className="bg-emerald-50/20 dark:bg-emerald-950/10 hover:bg-emerald-50/45 dark:hover:bg-emerald-950/20 transition-colors">
+                <td className="py-3.5 px-5">
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    {config.name}
+                  </div>
+                  <div className="text-xs text-slate-500 truncate max-w-[240px]">
+                    {lastProbeError
+                      ? lastProbeError
+                      : config.motd || config.version || 'Velocity Reverse Proxy'}
+                  </div>
+                </td>
+                <td className="py-3.5 px-3">
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    Velocity Proxy
+                  </span>
+                </td>
+                <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {config.host}:{config.port}
+                </td>
+                <td className="py-3.5 px-3">
+                  <div className={`text-xs font-medium ${proxyStatusRow.className}`}>
+                    {proxyStatusRow.label}
+                  </div>
+                  {status === 'online' && uptimeSeconds > 0 && (
+                    <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                      Up {formatUptime(uptimeSeconds)}
+                    </div>
+                  )}
+                </td>
+                <td className="py-3.5 px-3">
+                  <span
+                    className={`text-xs font-medium ${
+                      bridge.connected
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {bridge.connected ? 'Bridge Online' : 'Not Connected'}
+                  </span>
+                </td>
+                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                  {metrics.onlinePlayers} / {metrics.maxPlayers}
+                </td>
+                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                  {status === 'online' && metrics.avgLatencyMs > 0
+                    ? `${metrics.avgLatencyMs.toFixed(1)} ms`
                     : '—'}
-                </span>
-              </div>
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Protocol Version</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics.protocol > 0 ? metrics.protocol : '—'}
-                </span>
-              </div>
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Tracked Players</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {bridge.connected ? players.length : 'Bridge offline'}
-                </span>
-              </div>
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Management Bridge</span>
-                <span
-                  className={`font-medium ${
-                    state.bridge.connected
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  {state.bridge.connected ? 'Connected' : 'Not Connected'}
-                </span>
-              </div>
-              <div className="py-2.5 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">Last Health Check</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {lastProbeAt
-                    ? new Date(lastProbeAt).toLocaleTimeString([], {
+                </td>
+                <td className="py-3.5 px-5 text-right">
+                  <button
+                    type="button"
+                    disabled={probingProxy}
+                    onClick={handlePingProxy}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${probingProxy ? 'animate-spin' : ''}`} />
+                    Ping
+                  </button>
+                </td>
+              </tr>
+
+              {/* Added Minecraft Servers */}
+              {backends.map((node) => (
+                <tr key={node.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/25 transition-colors">
+                  <td className="py-3.5 px-5">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">{node.name}</div>
+                    <div className="text-xs text-slate-500 truncate max-w-[240px]">
+                      {node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                    </div>
+                  </td>
+                  <td className="py-3.5 px-3">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      Minecraft Server
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    {node.host}:{node.port}
+                  </td>
+                  <td className="py-3.5 px-3">
+                    <span
+                      className={`text-xs font-medium ${
+                        node.status === 'online'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : node.status === 'degraded'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {node.status === 'online' ? 'Online' : node.status === 'degraded' ? 'Degraded' : 'Offline'}
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-3">
+                    <span
+                      className={`text-xs font-medium ${
+                        node.nodeBridge?.connected
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {node.nodeBridge?.connected ? 'Streaming Live' : 'Not Connected'}
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    {node.onlinePlayers} / {node.maxPlayers}
+                  </td>
+                  <td className="py-3.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
+                  </td>
+                  <td className="py-3.5 px-5 text-right">
+                    <button
+                      type="button"
+                      disabled={pingingNodeId === node.id}
+                      onClick={() => handlePingBackend(node.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${pingingNodeId === node.id ? 'animate-spin' : ''}`} />
+                      Ping
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {backends.length === 0 && (
+          <div className="px-5 py-3.5 border-t border-slate-200/80 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <span>
+              Add standard Paper, Spigot, Purpur, or Folia servers in <span className="font-medium">Servers</span> to monitor their status and player counts here.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('nodes')}
+              className="font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Add Server
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Latency History + Live Event Stream */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-7">
+          {(() => {
+            const activeRangeOpt =
+              RANGE_OPTIONS.find((r) => r.minutes === selectedRangeMinutes) ?? RANGE_OPTIONS[0];
+            const usingQueriedSeries =
+              sqliteEnabled &&
+              !(selectedLatencyServer === '__proxy__' && selectedRangeMinutes === 1) &&
+              queriedLatency !== null &&
+              queriedLatency.serverId === selectedLatencyServer &&
+              queriedLatency.rangeMinutes === selectedRangeMinutes;
+
+            const chartData = usingQueriedSeries ? queriedLatency.points : lastMinuteSamples;
+            const selectedServerLabel =
+              selectedLatencyServer === 'all'
+                ? 'All Servers'
+                : selectedLatencyServer === '__proxy__'
+                ? config.name
+                : backends.find((b) => b.id === selectedLatencyServer)?.name ?? selectedLatencyServer;
+
+            const chartSubtitle = usingQueriedSeries
+              ? `${selectedServerLabel} · SQLite history (${queriedLatency.summary.sampleCount} ${
+                  queriedLatency.summary.sampleCount === 1 ? 'sample' : 'samples'
+                }${
+                  queriedLatency.summary.sampleCount > 0
+                    ? ` · Min ${queriedLatency.summary.minMs.toFixed(1)}ms · Max ${queriedLatency.summary.maxMs.toFixed(1)}ms`
+                    : ''
+                })`
+              : !sqliteEnabled && selectedRangeMinutes > 1
+              ? 'SQLite storage is paused — showing in-memory 1m buffer only'
+              : `Rolling 60-second RTT window · ${lastMinuteSamples.length} ${
+                  lastMinuteSamples.length === 1 ? 'sample' : 'samples'
+                }${
+                  lastProbeAt
+                    ? ` · Last check ${new Date(lastProbeAt).toLocaleTimeString([], {
                         hour12: false,
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
-                      })
-                    : '—'}
-                </span>
-              </div>
+                      })}`
+                    : ''
+                }`;
+
+            return (
+              <LatencyChart
+                data={chartData}
+                rangeMinutes={selectedRangeMinutes}
+                isOffline={status === 'paused' && chartData.length === 0}
+                title={`Latency (${activeRangeOpt.titleLabel})`}
+                subtitle={chartSubtitle}
+                emptyLabel={
+                  !sqliteEnabled && selectedLatencyServer !== '__proxy__' && selectedLatencyServer !== 'all'
+                    ? 'Enable SQLite storage in Server & Bridge to view per-server latency history'
+                    : 'No latency samples recorded in the selected window'
+                }
+                headerControls={
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Select server for latency chart"
+                      value={selectedLatencyServer}
+                      onChange={(e) => setSelectedLatencyServer(e.target.value)}
+                      className="px-2.5 py-1.5 text-xs bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      <option value="all">All Servers</option>
+                      <option value="__proxy__">Velocity: {config.name}</option>
+                      {backends.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          Server: {b.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-xs">
+                      {RANGE_OPTIONS.map((opt) => {
+                        const disabledOpt = !sqliteEnabled && opt.minutes > 1;
+                        const activeOpt = selectedRangeMinutes === opt.minutes;
+                        return (
+                          <button
+                            key={opt.minutes}
+                            type="button"
+                            disabled={disabledOpt}
+                            title={
+                              disabledOpt
+                                ? 'Enable SQLite storage in Server & Bridge for longer timeframes'
+                                : opt.titleLabel
+                            }
+                            onClick={() => setSelectedRangeMinutes(opt.minutes)}
+                            className={`px-2 py-1 rounded-md font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              disabledOpt
+                                ? 'opacity-40 text-slate-400 cursor-not-allowed'
+                                : activeOpt
+                                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs cursor-pointer'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                }
+              />
+            );
+          })()}
+        </div>
+
+        <div className="lg:col-span-5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Live Event Stream</h2>
             </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              {events.length} events
+            </span>
           </div>
 
-          <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-            <span className="truncate max-w-[210px]">
-              {config.motd || 'No MOTD reported'}
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/70 max-h-80 overflow-y-auto flex-1">
+            {events.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                No events recorded yet.
+              </div>
+            ) : (
+              events.slice(0, 14).map((evt) => (
+                <div key={evt.id} className="px-5 py-2.5 text-xs flex items-start gap-3">
+                  <span className="font-mono tabular-nums text-slate-500 shrink-0 pt-0.5">
+                    {new Date(evt.timestamp).toLocaleTimeString([], {
+                      hour12: false,
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span
+                      className={`font-medium mr-1.5 ${
+                        evt.severity === 'success'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : evt.severity === 'warning'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : evt.severity === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-sky-600 dark:text-sky-400'
+                      }`}
+                    >
+                      {evt.category.charAt(0).toUpperCase() + evt.category.slice(1)} ·
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-300 break-words">{evt.message}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <span className="truncate">
+              {bridge.connected
+                ? `${players.length} tracked players via Velocity`
+                : 'Pair Bridge for live player tracking'}
             </span>
             <button
               type="button"
-              onClick={() => onNavigate('config')}
+              onClick={() => onNavigate('players')}
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Server & Bridge
+              Players →
             </button>
           </div>
         </div>
@@ -610,132 +1092,6 @@ export function OverviewPanel({
           </div>
         </div>
       </section>
-
-      {/* Lower Split: Backend Routing Table + Live Activity Feed */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Server className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Registered Backend Servers</h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('nodes')}
-              className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Manage Servers
-            </button>
-          </div>
-
-          {backends.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No backend servers registered yet. Add downstream servers or connect Management Bridge to import servers from Velocity.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-5 font-medium">Server</th>
-                    <th className="py-2.5 px-3 font-medium">Status</th>
-                    <th className="py-2.5 px-3 font-medium text-right">Players</th>
-                    <th className="py-2.5 px-3 font-medium text-right">RTT</th>
-                    <th className="py-2.5 px-5 font-medium text-right">Probe</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
-                  {backends.map((node) => (
-                    <tr key={node.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/25 transition-colors">
-                      <td className="py-3 px-5">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">{node.name}</div>
-                        <div className="text-xs text-slate-500 font-mono tabular-nums">
-                          {node.host}:{node.port}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">
-                        <span
-                          className={`text-xs font-medium ${
-                            node.status === 'online'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : node.status === 'degraded'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {node.status === 'online' ? 'Online' : node.status === 'degraded' ? 'Degraded' : 'Offline'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {node.onlinePlayers}/{node.maxPlayers}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {node.status === 'offline' ? '—' : `${node.latencyMs.toFixed(1)} ms`}
-                      </td>
-                      <td className="py-3 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onPingNode(node.id)}
-                          className="px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
-                        >
-                          Ping
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        <div className="lg:col-span-5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Live Event Stream</h2>
-            </div>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">{events.length} events</span>
-          </div>
-
-          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/70 max-h-72 overflow-y-auto">
-            {events.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                No events recorded yet.
-              </div>
-            ) : (
-              events.slice(0, 14).map((evt) => (
-                <div key={evt.id} className="px-5 py-2.5 text-xs flex items-start gap-3">
-                  <span className="font-mono tabular-nums text-slate-500 shrink-0 pt-0.5">
-                    {new Date(evt.timestamp).toLocaleTimeString([], {
-                      hour12: false,
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                    })}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span
-                      className={`font-medium mr-1.5 ${
-                        evt.severity === 'success'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : evt.severity === 'warning'
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : evt.severity === 'error'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-sky-600 dark:text-sky-400'
-                      }`}
-                    >
-                      {evt.category.charAt(0).toUpperCase() + evt.category.slice(1)} ·
-                    </span>
-                    <span className="text-slate-700 dark:text-slate-300 break-words">{evt.message}</span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

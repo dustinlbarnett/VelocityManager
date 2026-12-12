@@ -1,12 +1,25 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { LatencyPoint } from '../types/velocity';
 
 interface LatencyChartProps {
   data: LatencyPoint[];
   isOffline: boolean;
+  title?: string;
+  subtitle?: string;
+  emptyLabel?: string;
+  rangeMinutes?: number;
+  headerControls?: ReactNode;
 }
 
-export function LatencyChart({ data, isOffline }: LatencyChartProps) {
+export function LatencyChart({
+  data,
+  isOffline,
+  title = 'Latency (Last 1 Minute)',
+  subtitle,
+  emptyLabel = 'No latency samples recorded in the selected window',
+  rangeMinutes = 1,
+  headerControls,
+}: LatencyChartProps) {
   const [showP95, setShowP95] = useState(true);
   const [showP99, setShowP99] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -61,20 +74,34 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
 
   const formatTime = (ts: number) => {
     const d = new Date(ts);
+    if (rangeMinutes >= 1440) {
+      return d.toLocaleString([], {
+        month: 'numeric',
+        day: 'numeric',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    if (rangeMinutes >= 60) {
+      return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
+    }
     return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
   return (
-    <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Real-Time Latency Telemetry</h2>
+    <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 h-full flex flex-col">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Live round-trip latency window across the last {data.length} WebSocket frames
+            {subtitle ??
+              `Rolling latency window across ${data.length} ${data.length === 1 ? 'sample' : 'samples'}`}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {headerControls}
           <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-xs">
             <span className="px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium whitespace-nowrap">
               Avg RTT
@@ -105,36 +132,34 @@ export function LatencyChart({ data, isOffline }: LatencyChartProps) {
         </div>
       </div>
 
-      {/* Live readout bar */}
+      {/* Summary readout bar */}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-slate-600 dark:text-slate-400 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800/80 font-mono tabular-nums">
         <span>
-          Sample <span className="text-slate-900 dark:text-slate-200">{activePoint ? formatTime(activePoint.timestamp) : '--:--:--'}</span>
+          Sample <span className="text-slate-900 dark:text-slate-200">{activePoint && data.length > 0 ? formatTime(activePoint.timestamp) : '--:--:--'}</span>
         </span>
         <span>
-          Avg <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{activePoint ? `${activePoint.avgMs.toFixed(1)} ms` : '0.0 ms'}</span>
+          Avg <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{activePoint && data.length > 0 ? `${activePoint.avgMs.toFixed(1)} ms` : '0.0 ms'}</span>
         </span>
         {showP95 && (
           <span>
-            P95 <span className="text-sky-600 dark:text-sky-400 font-semibold">{activePoint ? `${activePoint.p95Ms.toFixed(1)} ms` : '0.0 ms'}</span>
+            P95 <span className="text-sky-600 dark:text-sky-400 font-semibold">{activePoint && data.length > 0 ? `${activePoint.p95Ms.toFixed(1)} ms` : '0.0 ms'}</span>
           </span>
         )}
         {showP99 && (
           <span>
-            P99 <span className="text-amber-600 dark:text-amber-400 font-semibold">{activePoint ? `${activePoint.p99Ms.toFixed(1)} ms` : '0.0 ms'}</span>
+            P99 <span className="text-amber-600 dark:text-amber-400 font-semibold">{activePoint && data.length > 0 ? `${activePoint.p99Ms.toFixed(1)} ms` : '0.0 ms'}</span>
           </span>
         )}
         <span>
-          Players <span className="text-slate-900 dark:text-slate-200">{activePoint?.onlinePlayers ?? 0}</span>
+          Players <span className="text-slate-900 dark:text-slate-200">{activePoint && data.length > 0 ? activePoint.onlinePlayers : 0}</span>
         </span>
       </div>
 
-      <div className="relative w-full">
+      <div className="relative w-full flex-1 flex items-center">
         {(isOffline || data.length === 0) && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-[#0A0E17]/60 rounded-lg">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              {isOffline
-                ? 'Telemetry polling is paused'
-                : 'No live TCP SLP latency samples recorded yet'}
+              {isOffline ? 'Telemetry polling is paused' : emptyLabel}
             </span>
           </div>
         )}

@@ -6,10 +6,15 @@ import type {
   ConfigBackupPayload,
   ConnectedPlayer,
   InstalledPlugin,
+  LatencyHistoryQueryResponse,
   NodeBridgeStatus,
   PlayersDelta,
   PluginsDelta,
   ProxyConfig,
+  ServerConfigFilesResponse,
+  ServerConfigSaveResult,
+  ServerConfigState,
+  SqliteStorageStats,
   VelocityDashboardState,
   VelocityTomlSaveResult,
   VelocityTomlState,
@@ -802,6 +807,85 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     [requestJson]
   );
 
+  const fetchNodeConfigFiles = useCallback(
+    (nodeId: string) =>
+      requestJson<ServerConfigFilesResponse>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/config/files`
+      ),
+    [requestJson]
+  );
+
+  const fetchNodeConfigFile = useCallback(
+    (nodeId: string, file: string) =>
+      requestJson<ServerConfigState>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/config?file=${encodeURIComponent(file)}`
+      ),
+    [requestJson]
+  );
+
+  const saveNodeConfigFile = useCallback(
+    (nodeId: string, file: string, content: string) =>
+      requestJson<ServerConfigSaveResult>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/config`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ file, content }),
+        }
+      ),
+    [requestJson]
+  );
+
+  const restoreNodeConfigFile = useCallback(
+    (nodeId: string, file: string) =>
+      requestJson<ServerConfigSaveResult>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/config/restore`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ file }),
+        }
+      ),
+    [requestJson]
+  );
+
+  const fetchLatencyHistory = useCallback(
+    (serverId: string, rangeMinutes: number) =>
+      requestJson<LatencyHistoryQueryResponse>(
+        `/api/stats/latency?serverId=${encodeURIComponent(serverId)}&rangeMinutes=${encodeURIComponent(
+          String(rangeMinutes)
+        )}`
+      ),
+    [requestJson]
+  );
+
+  const fetchSqliteStorageStats = useCallback(
+    () => requestJson<SqliteStorageStats>('/api/stats/storage'),
+    [requestJson]
+  );
+
+  const updateSqliteStorageConfig = useCallback(
+    (patch: { sqliteEnabled?: boolean; retentionHours?: number }) =>
+      requestJson<{
+        ok: boolean;
+        telemetryStorage: { sqliteEnabled: boolean; retentionHours: number };
+        stats: SqliteStorageStats;
+      }>('/api/stats/storage', {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }),
+    [requestJson]
+  );
+
+  const clearSqliteLatencyHistory = useCallback(
+    (serverId?: string) => {
+      const qs = serverId ? `?serverId=${encodeURIComponent(serverId)}` : '';
+      return requestJson<{ ok: boolean; deleted: number; stats: SqliteStorageStats }>(
+        `/api/stats/latency${qs}`,
+        { method: 'DELETE' }
+      );
+    },
+    [requestJson]
+  );
+
   return {
     state,
     wsState,
@@ -840,5 +924,13 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     fetchVelocityToml,
     saveVelocityToml,
     restoreVelocityToml,
+    fetchNodeConfigFiles,
+    fetchNodeConfigFile,
+    saveNodeConfigFile,
+    restoreNodeConfigFile,
+    fetchLatencyHistory,
+    fetchSqliteStorageStats,
+    updateSqliteStorageConfig,
+    clearSqliteLatencyHistory,
   };
 }

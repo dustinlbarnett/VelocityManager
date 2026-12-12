@@ -1,0 +1,429 @@
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import type { LatencyPoint, SqliteStorageStats } from '../src/types/velocity.ts';
+
+export type StatsServerType = 'proxy' | 'minecraft';
+
+export interface LatencySampleInput {
+  serverId: string;
+  serverType: StatsServerType;
+  timestamp: number;
+  latencyMs: number;
+  onlinePlayers: number;
+  status: string;
+}
+
+export interface ServerMetricInput {
+  serverId: string;
+  serverType: StatsServerType;
+  metricName: string;
+  metricValue: number;
+  timestamp: number;
+}
+
+export interface LatencySeriesQueryResult {
+  serverId: string;
+  rangeMinutes: number;
+  points: LatencyPoint[];
+  summary: {
+    avgMs: number;
+    minMs: number;
+    maxMs: number;
+    p95Ms: number;
+    sampleCount: number;
+  };
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.resolve(DATA_DIR, 'velocitymanager-stats.db');
+
+if (!DB_PATH.startsWith(DATA_DIR + path.sep)) {
+  throw new Error('SQLite database path escapes confined data directory');
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+export class StatsDatabase {
+  private db: DatabaseSync | null = null;
+  private insertLatencyStmt: StatementSync | null = null;
+  private insertMetricStmt: StatementSync | null = null;
+  private pruneLatencyStmt: StatementSync | null = null;
+  private pruneMetricsStmt: StatementSync | null = null;
+
+  public init(): void {
+    if (this.db) return;
+    fsSync.mkdirSync(DATA_DIR, { recursive: true });
+
+    const db = new DatabaseSync(DB_PATH);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS latency_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        server_id TEXT NOT NULL,
+        server_type TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        latency_ms REAL NOT NULL,
+        online_players INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'online'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_latency_server_ts
+        ON latency_samples (server_id, timestamp DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_latency_ts
+        ON latency_samples (timestamp DESC);
+
+      CREATE TABLE IF NOT EXISTS server_metrics (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        server_id TEXT NOT NULL,
+        server_type TEXT NOT NULL,
+        metric_name TEXT NOT NULL,
+        metric_value REAL NOT NULL,
+        timestamp INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_metrics_lookup
+        ON server_metrics (server_id, metric_name, timestamp DESC);
+    `);
+
+    this.insertLatencyStmt = db.prepare(
+      `INSERT INTO latency_samples (server_id, server_type, timestamp, latency_ms, online_players, status)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    this.insertMetricStmt = db.prepare(
+      `INSERT INTO server_metrics (server_id, server_type, metric_name, metric_value, timestamp)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    this.pruneLatencyStmt = db.prepare(
+      `DELETE FROM latency_samples WHERE timestamp < ?`
+    );
+    this.pruneMetricsStmt = db.prepare(
+      `DELETE FROM server_metrics WHERE timestamp < ?`
+    );
+
+    this.db = db;
+  }
+
+  private ensureDb(): DatabaseSync {
+    if (!this.db) {
+      this.init();
+    }
+    if (!this.db) {
+      throw new Error('SQLite statistics database failed to initialize');
+    }
+    return this.db;
+  }
+
+  public recordLatencyBatch(samples: LatencySampleInput[]): void {
+    if (samples.length === 0) return;
+    const db = this.ensureDb();
+    const stmt = this.insertLatencyStmt;
+    if (!stmt) return;
+
+    db.exec('BEGIN');
+    try {
+      for (const sample of samples) {
+        if (!Number.isFinite(sample.latencyMs) || sample.latencyMs < 0) continue;
+        stmt.run(
+          sample.serverId.slice(0, 64),
+          sample.serverType,
+          Math.trunc(sample.timestamp),
+          round1(sample.latencyMs),
+          Math.max(0, Math.trunc(sample.onlinePlayers)),
+          sample.status.slice(0, 24)
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+  }
+
+  public recordServerMetric(metric: ServerMetricInput): void {
+    const db = this.ensureDb();
+    if (!this.insertMetricStmt || !Number.isFinite(metric.metricValue)) return;
+    this.insertMetricStmt.run(
+      metric.serverId.slice(0, 64),
+      metric.serverType,
+      metric.metricName.slice(0, 64),
+      metric.metricValue,
+      Math.trunc(metric.timestamp)
+    );
+    void db;
+  }
+
+  public getRecentProxyHistory(limit = 60, maxAgeMs = 24 * 60 * 60 * 1000): LatencyPoint[] {
+    const db = this.ensureDb();
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
+    const cutoff = Date.now() - maxAgeMs;
+    const rows = db
+      .prepare(
+        `SELECT timestamp, latency_ms, online_players
+         FROM latency_samples
+         WHERE server_id = '__proxy__' AND timestamp >= ?
+         ORDER BY timestamp DESC
+         LIMIT ?`
+      )
+      .all(cutoff, safeLimit) as Array<{
+      timestamp: number;
+      latency_ms: number;
+      online_players: number;
+    }>;
+
+    rows.reverse();
+    const rolling: number[] = [];
+    return rows.map((row) => {
+      rolling.push(row.latency_ms);
+      if (rolling.length > 20) rolling.shift();
+      const sorted = [...rolling].sort((a, b) => a - b);
+      const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? row.latency_ms;
+      const p99 = sorted[Math.floor((sorted.length - 1) * 0.99)] ?? row.latency_ms;
+      return {
+        timestamp: Number(row.timestamp),
+        avgMs: round1(Number(row.latency_ms)),
+        p95Ms: round1(Number(p95)),
+        p99Ms: round1(Number(p99)),
+        onlinePlayers: Number(row.online_players || 0),
+      };
+    });
+  }
+
+  public queryLatencySeries(options: {
+    serverId: string;
+    rangeMinutes: number;
+    maxPoints?: number;
+  }): LatencySeriesQueryResult {
+    const db = this.ensureDb();
+    const rangeMinutes = Math.min(Math.max(Math.trunc(options.rangeMinutes), 1), 10_080);
+    const maxPoints = Math.min(Math.max(Math.trunc(options.maxPoints ?? 120), 10), 300);
+    const serverId = options.serverId.trim() || 'all';
+    const rangeMs = rangeMinutes * 60_000;
+    const sinceTs = Date.now() - rangeMs;
+
+    const isAll = serverId === 'all';
+
+    const summaryRow = (isAll
+      ? db
+          .prepare(
+            `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
+             FROM latency_samples
+             WHERE timestamp >= ?`
+          )
+          .get(sinceTs)
+      : db
+          .prepare(
+            `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
+             FROM latency_samples
+             WHERE server_id = ? AND timestamp >= ?`
+          )
+          .get(serverId, sinceTs)) as {
+      cnt: number;
+      avgMs: number | null;
+      minMs: number | null;
+      maxMs: number | null;
+    };
+
+    const sampleCount = Number(summaryRow?.cnt || 0);
+    if (sampleCount === 0) {
+      return {
+        serverId,
+        rangeMinutes,
+        points: [],
+        summary: { avgMs: 0, minMs: 0, maxMs: 0, p95Ms: 0, sampleCount: 0 },
+      };
+    }
+
+    // Choose bucket size when range > 15m or raw sample count exceeds maxPoints
+    const bucketMs =
+      !isAll && rangeMinutes <= 15 && sampleCount <= maxPoints
+        ? 0
+        : Math.max(5_000, Math.ceil(rangeMs / maxPoints));
+
+    let points: LatencyPoint[] = [];
+
+    if (bucketMs === 0 && !isAll) {
+      const rows = db
+        .prepare(
+          `SELECT timestamp, latency_ms, online_players
+           FROM latency_samples
+           WHERE server_id = ? AND timestamp >= ?
+           ORDER BY timestamp ASC
+           LIMIT ?`
+        )
+        .all(serverId, sinceTs, maxPoints) as Array<{
+        timestamp: number;
+        latency_ms: number;
+        online_players: number;
+      }>;
+
+      const rolling: number[] = [];
+      points = rows.map((row) => {
+        rolling.push(Number(row.latency_ms));
+        if (rolling.length > 20) rolling.shift();
+        const sorted = [...rolling].sort((a, b) => a - b);
+        const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? row.latency_ms;
+        const p99 = sorted[Math.floor((sorted.length - 1) * 0.99)] ?? row.latency_ms;
+        return {
+          timestamp: Number(row.timestamp),
+          avgMs: round1(Number(row.latency_ms)),
+          p95Ms: round1(Number(p95)),
+          p99Ms: round1(Number(p99)),
+          onlinePlayers: Number(row.online_players || 0),
+        };
+      });
+    } else {
+      const bucketRows = (isAll
+        ? db
+            .prepare(
+              `SELECT
+                 (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
+                 AVG(latency_ms) AS avgMs,
+                 MAX(latency_ms) AS maxMs,
+                 MAX(online_players) AS players
+               FROM latency_samples
+               WHERE timestamp >= ?
+               GROUP BY bucketTs
+               ORDER BY bucketTs ASC
+               LIMIT ?`
+            )
+            .all(bucketMs, bucketMs, sinceTs, maxPoints)
+        : db
+            .prepare(
+              `SELECT
+                 (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
+                 AVG(latency_ms) AS avgMs,
+                 MAX(latency_ms) AS maxMs,
+                 ROUND(AVG(online_players)) AS players
+               FROM latency_samples
+               WHERE server_id = ? AND timestamp >= ?
+               GROUP BY bucketTs
+               ORDER BY bucketTs ASC
+               LIMIT ?`
+            )
+            .all(bucketMs, bucketMs, serverId, sinceTs, maxPoints)) as Array<{
+        bucketTs: number;
+        avgMs: number;
+        maxMs: number;
+        players: number | null;
+      }>;
+
+      points = bucketRows.map((row) => ({
+        timestamp: Number(row.bucketTs),
+        avgMs: round1(Number(row.avgMs)),
+        p95Ms: round1(Number(row.maxMs)),
+        p99Ms: round1(Number(row.maxMs)),
+        onlinePlayers: Number(row.players || 0),
+      }));
+    }
+
+    const sortedAvgs = points.map((p) => p.avgMs).sort((a, b) => a - b);
+    const p95Summary =
+      sortedAvgs.length > 0
+        ? sortedAvgs[Math.floor((sortedAvgs.length - 1) * 0.95)]
+        : Number(summaryRow.maxMs || 0);
+
+    return {
+      serverId,
+      rangeMinutes,
+      points,
+      summary: {
+        avgMs: round1(Number(summaryRow.avgMs || 0)),
+        minMs: round1(Number(summaryRow.minMs || 0)),
+        maxMs: round1(Number(summaryRow.maxMs || 0)),
+        p95Ms: round1(Number(p95Summary || 0)),
+        sampleCount,
+      },
+    };
+  }
+
+  public pruneOlderThan(cutoffTimestampMs: number): { deletedLatency: number; deletedMetrics: number } {
+    this.ensureDb();
+    const deletedLatency = Number(this.pruneLatencyStmt?.run(cutoffTimestampMs).changes ?? 0);
+    const deletedMetrics = Number(this.pruneMetricsStmt?.run(cutoffTimestampMs).changes ?? 0);
+    return { deletedLatency, deletedMetrics };
+  }
+
+  public clearLatencyHistory(serverId?: string): number {
+    const db = this.ensureDb();
+    let deleted = 0;
+    if (serverId && serverId !== 'all') {
+      deleted = Number(
+        db.prepare(`DELETE FROM latency_samples WHERE server_id = ?`).run(serverId).changes ?? 0
+      );
+    } else {
+      deleted = Number(db.prepare(`DELETE FROM latency_samples`).run().changes ?? 0);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
+    }
+    return deleted;
+  }
+
+  public getStorageStats(config: {
+    sqliteEnabled: boolean;
+    retentionHours: number;
+  }): SqliteStorageStats {
+    const db = this.ensureDb();
+    const row = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS sampleCount,
+           COUNT(DISTINCT server_id) AS serverCount,
+           MIN(timestamp) AS oldestTimestamp,
+           MAX(timestamp) AS newestTimestamp
+         FROM latency_samples`
+      )
+      .get() as {
+      sampleCount: number;
+      serverCount: number;
+      oldestTimestamp: number | null;
+      newestTimestamp: number | null;
+    };
+
+    let dbSizeBytes = 0;
+    try {
+      dbSizeBytes += fsSync.statSync(DB_PATH).size;
+    } catch {
+      // ignore
+    }
+    try {
+      dbSizeBytes += fsSync.statSync(`${DB_PATH}-wal`).size;
+    } catch {
+      // ignore if no WAL sidecar
+    }
+
+    return {
+      sqliteEnabled: config.sqliteEnabled,
+      retentionHours: config.retentionHours,
+      sampleCount: Number(row?.sampleCount || 0),
+      serverCount: Number(row?.serverCount || 0),
+      dbSizeBytes,
+      oldestTimestamp: row?.oldestTimestamp !== null && row?.oldestTimestamp !== undefined ? Number(row.oldestTimestamp) : null,
+      newestTimestamp: row?.newestTimestamp !== null && row?.newestTimestamp !== undefined ? Number(row.newestTimestamp) : null,
+    };
+  }
+
+  public close(): void {
+    if (!this.db) return;
+    try {
+      this.db.close();
+    } catch {
+      // ignore close errors during shutdown
+    } finally {
+      this.db = null;
+      this.insertLatencyStmt = null;
+      this.insertMetricStmt = null;
+      this.pruneLatencyStmt = null;
+      this.pruneMetricsStmt = null;
+    }
+  }
+}

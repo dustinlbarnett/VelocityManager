@@ -153,6 +153,29 @@ export interface NodeBridgeStatus {
   tokenMasked: string;
 }
 
+export interface SqliteStorageStats {
+  sqliteEnabled: boolean;
+  retentionHours: number;
+  sampleCount: number;
+  serverCount: number;
+  dbSizeBytes: number;
+  oldestTimestamp: number | null;
+  newestTimestamp: number | null;
+}
+
+export interface LatencyHistoryQueryResponse {
+  serverId: string;
+  rangeMinutes: number;
+  points: LatencyPoint[];
+  summary: {
+    avgMs: number;
+    minMs: number;
+    maxMs: number;
+    p95Ms: number;
+    sampleCount: number;
+  };
+}
+
 export interface VelocityDashboardState {
   config: ProxyConfig;
   status: ProxyStatus;
@@ -172,6 +195,10 @@ export interface VelocityDashboardState {
   bridge: BridgeStatus;
   nodeBridgeUrl: string;
   hasPrebuiltNodeJar: boolean;
+  telemetryStorage: {
+    sqliteEnabled: boolean;
+    retentionHours: number;
+  };
 }
 
 export interface VelocityUpdateStatus {
@@ -292,3 +319,33 @@ export interface VelocityTomlSaveResult extends VelocityTomlState {
   message: string;
   output?: string[];
 }
+
+export type ServerConfigFormat = 'properties' | 'yaml';
+
+export interface ServerConfigFileMeta {
+  path: string;
+  label: string;
+  format: ServerConfigFormat;
+  description: string;
+  sizeBytes: number;
+  lastModifiedAt: number | null;
+  hasBackup: boolean;
+  backupUpdatedAt: number | null;
+}
+
+export interface ServerConfigFilesResponse {
+  nodeId: string;
+  nodeName: string;
+  serverSoftware: string | null;
+  files: ServerConfigFileMeta[];
+}
+
+export interface ServerConfigState extends ServerConfigFileMeta {
+  content: string;
+}
+
+export interface ServerConfigSaveResult extends ServerConfigState {
+  ok: boolean;
+  message: string;
+}
+

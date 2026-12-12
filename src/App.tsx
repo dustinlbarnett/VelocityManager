@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
-  FileCode2,
+  ChevronDown,
+  ChevronRight,
   LogOut,
   Menu,
   Moon,
@@ -21,13 +22,14 @@ import { OverviewPanel } from './components/OverviewPanel';
 import { BackendNodesPanel } from './components/BackendNodesPanel';
 import { PlayersPanel } from './components/PlayersPanel';
 import { HangarPluginsPanel } from './components/HangarPluginsPanel';
+import { ServerPluginsPlaceholder } from './components/ServerPluginsPlaceholder';
 import { ProxyConfigPanel } from './components/ProxyConfigPanel';
-import { VelocityTomlPanel } from './components/VelocityTomlPanel';
 import { TerminalPanel } from './components/TerminalPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { LoginScreen } from './components/LoginScreen';
 
-type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'toml' | 'config';
+type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
+type PluginsSubTab = 'velocity' | 'servers';
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -126,6 +128,14 @@ export default function App() {
     fetchVelocityToml,
     saveVelocityToml,
     restoreVelocityToml,
+    fetchNodeConfigFiles,
+    fetchNodeConfigFile,
+    saveNodeConfigFile,
+    restoreNodeConfigFile,
+    fetchLatencyHistory,
+    fetchSqliteStorageStats,
+    updateSqliteStorageConfig,
+    clearSqliteLatencyHistory,
   } = useVelocitySocket({
     enabled: isConfigured && isAuthenticated,
     token: isConfigured ? authToken : null,
@@ -133,6 +143,10 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [pluginsSubTab, setPluginsSubTab] = useState<PluginsSubTab>('velocity');
+  const [pluginsMenuOpen, setPluginsMenuOpen] = useState(false);
+  const [velocityConfigOpen, setVelocityConfigOpen] = useState(false);
+  const [serverConfigNodeId, setServerConfigNodeId] = useState<string | null>(null);
   const [pairingNodeId, setPairingNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [probingNow, setProbingNow] = useState(false);
@@ -200,20 +214,58 @@ export default function App() {
     );
   }
 
+  const totalServerCount = state ? state.backends.length + 1 : undefined;
+
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof Activity; count?: number }> = [
     { id: 'overview', label: 'Overview', Icon: Activity },
-    { id: 'nodes', label: 'Backend Servers', Icon: Server, count: state?.backends.length },
+    { id: 'nodes', label: 'Servers', Icon: Server, count: totalServerCount },
     { id: 'players', label: 'Players', Icon: Users, count: state?.metrics.onlinePlayers },
-    { id: 'plugins', label: 'Hangar Plugins', Icon: Package, count: state?.plugins.length },
+    { id: 'plugins', label: 'Plugins', Icon: Package, count: state?.plugins.length },
     { id: 'terminal', label: 'Console', Icon: Terminal, count: state?.logs.length },
-    { id: 'toml', label: 'Velocity Config', Icon: FileCode2 },
     { id: 'config', label: 'Server & Bridge', Icon: Sliders },
   ];
 
-  const activeLabel = navItems.find((n) => n.id === activeTab)?.label ?? 'Overview';
+  const activeLabel = (() => {
+    if (activeTab === 'nodes' && velocityConfigOpen) {
+      return 'Servers / Velocity Config';
+    }
+    if (activeTab === 'nodes' && serverConfigNodeId) {
+      const target = state?.backends.find((b) => b.id === serverConfigNodeId);
+      return target ? `Servers / ${target.name} Config` : 'Servers / Server Config';
+    }
+    if (activeTab === 'plugins') {
+      return pluginsSubTab === 'velocity'
+        ? 'Plugins / Velocity Plugins (Hangar)'
+        : 'Plugins / Minecraft Server Plugins';
+    }
+    return navItems.find((n) => n.id === activeTab)?.label ?? 'Overview';
+  })();
 
   const selectTab = (tab: NavTab) => {
+    if (tab === 'plugins') {
+      if (activeTab === 'plugins') {
+        setPluginsMenuOpen((prev) => !prev);
+      } else {
+        setActiveTab('plugins');
+        setPluginsMenuOpen(true);
+      }
+      setMobileMenuOpen(false);
+      return;
+    }
+
+    if (tab === 'nodes') {
+      setVelocityConfigOpen(false);
+      setServerConfigNodeId(null);
+    }
+
     setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
+
+  const selectPluginsSubTab = (subTab: PluginsSubTab) => {
+    setActiveTab('plugins');
+    setPluginsSubTab(subTab);
+    setPluginsMenuOpen(true);
     setMobileMenuOpen(false);
   };
 
@@ -260,31 +312,77 @@ export default function App() {
           <nav className="p-3 space-y-1">
             {navItems.map(({ id, label, Icon, count }) => {
               const active = activeTab === id;
+              const isPlugins = id === 'plugins';
+              const showSubMenu = isPlugins && pluginsMenuOpen;
+
               return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => selectTab(id)}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{label}</span>
-                  </span>
-                  {count !== undefined && (
-                    <span
-                      className={`text-xs font-mono tabular-nums ${
-                        active ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'
-                      }`}
-                    >
-                      {count}
+                <div key={id} className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => selectTab(id)}
+                    aria-expanded={isPlugins ? pluginsMenuOpen : undefined}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
                     </span>
+                    <span className="flex items-center gap-2">
+                      {count !== undefined && (
+                        <span
+                          className={`text-xs font-mono tabular-nums ${
+                            active ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                      {isPlugins &&
+                        (showSubMenu ? (
+                          <ChevronDown className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                        ))}
+                    </span>
+                  </button>
+
+                  {showSubMenu && (
+                    <div className="ml-4 pl-3 border-l border-slate-200 dark:border-slate-800 space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => selectPluginsSubTab('velocity')}
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeTab === 'plugins' && pluginsSubTab === 'velocity'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <span>Velocity Plugins (Hangar)</span>
+                        {state?.plugins.length !== undefined && (
+                          <span className="font-mono tabular-nums text-[11px] opacity-80">
+                            {state.plugins.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => selectPluginsSubTab('servers')}
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeTab === 'plugins' && pluginsSubTab === 'servers'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <span>Minecraft Server Plugins</span>
+                      </button>
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </nav>
@@ -357,7 +455,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
-              <span className="text-slate-500">Velocity Server</span>
+              <span className="text-slate-500">Server Manager</span>
               <span className="text-slate-400 dark:text-slate-600">/</span>
               <span className="font-medium text-slate-900 dark:text-slate-100">{activeLabel}</span>
             </div>
@@ -431,21 +529,49 @@ export default function App() {
           ) : activeTab === 'overview' ? (
             <OverviewPanel
               state={state}
+              onProbeProxy={probeNow}
               onPingNode={pingBackendNode}
               onCheckAllUpdates={checkAllUpdates}
               onUpdatePlugin={updatePlugin}
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={(tab) => {
+                if (tab === 'plugins') {
+                  setPluginsMenuOpen(true);
+                }
+                if (tab === 'nodes') {
+                  setVelocityConfigOpen(false);
+                  setServerConfigNodeId(null);
+                }
+                setActiveTab(tab);
+              }}
               onRevealBridgeToken={revealBridgeToken}
               onDownloadBridgeAsset={downloadBridgeAsset}
+              onFetchLatencyHistory={fetchLatencyHistory}
             />
           ) : activeTab === 'nodes' ? (
             <BackendNodesPanel
+              proxyConfig={state.config}
+              proxyStatus={state.status}
+              proxyMetrics={state.metrics}
+              proxyLastProbeError={state.lastProbeError}
+              bridge={state.bridge}
               backends={state.backends}
-              bridgeConnected={state.bridge.connected}
               nodeBridgeUrl={state.nodeBridgeUrl}
               hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
               initialPairingNodeId={pairingNodeId}
+              velocityConfigOpen={velocityConfigOpen}
+              serverConfigNodeId={serverConfigNodeId}
+              onSetVelocityConfigOpen={setVelocityConfigOpen}
+              onSetServerConfigNodeId={setServerConfigNodeId}
               onClearInitialPairingNode={() => setPairingNodeId(null)}
+              onProbeProxy={probeNow}
+              onNavigateToBridge={() => setActiveTab('config')}
+              onFetchToml={fetchVelocityToml}
+              onSaveToml={saveVelocityToml}
+              onRestoreToml={restoreVelocityToml}
+              onFetchNodeConfigFiles={fetchNodeConfigFiles}
+              onFetchNodeConfigFile={fetchNodeConfigFile}
+              onSaveNodeConfigFile={saveNodeConfigFile}
+              onRestoreNodeConfigFile={restoreNodeConfigFile}
               onAddNode={addBackendNode}
               onPingNode={pingBackendNode}
               onRemoveNode={removeBackendNode}
@@ -463,18 +589,27 @@ export default function App() {
               onNavigateToBridge={() => setActiveTab('config')}
             />
           ) : activeTab === 'plugins' ? (
-            <HangarPluginsPanel
-              authToken={authToken}
-              onUnauthorized={handleUnauthorized}
-              installedPlugins={state.plugins}
-              bridgeConnected={state.bridge.connected}
-              remotePlugins={state.bridge.remotePlugins}
-              onInstallPlugin={installPlugin}
-              onTogglePlugin={togglePlugin}
-              onUpdatePlugin={updatePlugin}
-              onCheckUpdates={checkPluginUpdates}
-              onUninstallPlugin={uninstallPlugin}
-            />
+            pluginsSubTab === 'velocity' ? (
+              <HangarPluginsPanel
+                authToken={authToken}
+                onUnauthorized={handleUnauthorized}
+                installedPlugins={state.plugins}
+                bridgeConnected={state.bridge.connected}
+                remotePlugins={state.bridge.remotePlugins}
+                onInstallPlugin={installPlugin}
+                onTogglePlugin={togglePlugin}
+                onUpdatePlugin={updatePlugin}
+                onCheckUpdates={checkPluginUpdates}
+                onUninstallPlugin={uninstallPlugin}
+              />
+            ) : (
+              <ServerPluginsPlaceholder
+                backends={state.backends}
+                onSwitchToVelocityPlugins={() => selectPluginsSubTab('velocity')}
+                onNavigateToServers={() => selectTab('nodes')}
+                onNavigateToBridgeSettings={() => selectTab('config')}
+              />
+            )
           ) : activeTab === 'terminal' ? (
             <TerminalPanel
               logs={state.logs}
@@ -488,23 +623,21 @@ export default function App() {
               onRunNodeCommand={sendNodeConsoleCommand}
               onClearNodeLogs={clearNodeConsoleLogs}
               onOpenNodePairing={(nodeId) => {
+                setVelocityConfigOpen(false);
+                setServerConfigNodeId(null);
                 setPairingNodeId(nodeId);
                 setActiveTab('nodes');
               }}
-            />
-          ) : activeTab === 'toml' ? (
-            <VelocityTomlPanel
-              bridgeConnected={state.bridge.connected}
-              onFetchToml={fetchVelocityToml}
-              onSaveToml={saveVelocityToml}
-              onRestoreToml={restoreVelocityToml}
-              onNavigateToBridge={() => setActiveTab('config')}
             />
           ) : (
             <ProxyConfigPanel
               config={state.config}
               status={state.status}
               bridge={state.bridge}
+              backends={state.backends}
+              nodeBridgeUrl={state.nodeBridgeUrl}
+              hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
+              telemetryStorage={state.telemetryStorage}
               onUpdateConfig={updateProxyConfig}
               onProbeNow={probeNow}
               onSetMonitoringPaused={setMonitoringPaused}
@@ -515,6 +648,18 @@ export default function App() {
               onRevealBridgeToken={revealBridgeToken}
               onRotateBridgeToken={rotateBridgeToken}
               onDownloadBridgeAsset={downloadBridgeAsset}
+              onDownloadNodeBridgeAsset={downloadNodeBridgeAsset}
+              onOpenNodeSetupInServers={(nodeId) => {
+                setVelocityConfigOpen(false);
+                setServerConfigNodeId(null);
+                if (nodeId) {
+                  setPairingNodeId(nodeId);
+                }
+                setActiveTab('nodes');
+              }}
+              onFetchSqliteStats={fetchSqliteStorageStats}
+              onUpdateSqliteStorage={updateSqliteStorageConfig}
+              onClearSqliteHistory={clearSqliteLatencyHistory}
             />
           )}
         </main>
