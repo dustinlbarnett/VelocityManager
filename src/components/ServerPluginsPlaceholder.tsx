@@ -31,15 +31,15 @@ export function ServerPluginsPlaceholder({
         <button
           type="button"
           onClick={onSwitchToVelocityPlugins}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Package className="w-3.5 h-3.5" />
           Open Velocity Plugins (Hangar)
         </button>
       </div>
 
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-8 sm:p-10 text-center space-y-5">
-        <div className="mx-auto w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-8 sm:p-10 text-center space-y-5">
+        <div className="mx-auto w-12 h-12 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
           <Package className="w-6 h-6" />
         </div>
 
@@ -59,7 +59,7 @@ export function ServerPluginsPlaceholder({
           <button
             type="button"
             onClick={onSwitchToVelocityPlugins}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Manage Velocity Plugins (Hangar)</span>
             <ArrowRight className="w-3.5 h-3.5" />
@@ -68,7 +68,7 @@ export function ServerPluginsPlaceholder({
           <button
             type="button"
             onClick={onNavigateToServers}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Server className="w-3.5 h-3.5" />
             View Servers ({backends.length})
@@ -77,7 +77,7 @@ export function ServerPluginsPlaceholder({
           <button
             type="button"
             onClick={onNavigateToBridgeSettings}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Link2 className="w-3.5 h-3.5" />
             Server &amp; Bridge Settings

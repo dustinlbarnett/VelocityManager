@@ -35,6 +35,7 @@ import { formatVersionDisplay, isBetaVersion } from '../utils/appVersion';
 
 interface ProxyConfigPanelProps {
   appVersion: string;
+  proxyConfigured: boolean;
   config: ProxyConfig;
   status: ProxyStatus;
   bridge: BridgeStatus;
@@ -46,6 +47,7 @@ interface ProxyConfigPanelProps {
     sqliteEnabled: boolean;
     retentionHours: number;
   };
+  onOpenAddVelocityWizard: () => void;
   onUpdateConfig: (patch: Partial<ProxyConfig>) => Promise<unknown>;
   onProbeNow: () => Promise<unknown>;
   onSetMonitoringPaused: (paused: boolean) => Promise<unknown>;
@@ -89,6 +91,7 @@ function formatBytes(bytes: number): string {
 
 export function ProxyConfigPanel({
   appVersion,
+  proxyConfigured,
   config,
   status,
   bridge,
@@ -97,6 +100,7 @@ export function ProxyConfigPanel({
   hasPrebuiltNodeJar,
   latestNodeBridgeVersion,
   telemetryStorage,
+  onOpenAddVelocityWizard,
   onUpdateConfig,
   onProbeNow,
   onSetMonitoringPaused,
@@ -429,7 +433,9 @@ export function ProxyConfigPanel({
       const res = await onRestoreBackup(stagedBackup.payload);
       setFeedback({
         type: 'success',
-        text: `Restored proxy target "${stagedBackup.payload.proxy.name}" (${stagedBackup.payload.proxy.host}:${stagedBackup.payload.proxy.port}) and ${res.restoredBackends} backend node${res.restoredBackends === 1 ? '' : 's'}.`,
+        text: stagedBackup.payload.proxy
+          ? `Restored proxy target "${stagedBackup.payload.proxy.name}" (${stagedBackup.payload.proxy.host}:${stagedBackup.payload.proxy.port}) and ${res.restoredBackends} backend node${res.restoredBackends === 1 ? '' : 's'}.`
+          : `Restored ${res.restoredBackends} Minecraft server${res.restoredBackends === 1 ? '' : 's'} (no Velocity proxy).`,
       });
       setStagedBackup(null);
     } catch (err) {
@@ -539,7 +545,7 @@ export function ProxyConfigPanel({
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-sm ${
+          className={`px-4 py-3 border text-sm ${
             feedback.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
               : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
@@ -550,7 +556,30 @@ export function ProxyConfigPanel({
       )}
 
       {/* Velocity Management Bridge */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none">
+      {!proxyConfigured ? (
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 flex flex-wrap items-center justify-between gap-4 shadow-xs dark:shadow-none">
+          <div className="space-y-1 max-w-xl">
+            <div className="flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Velocity Proxy &amp; Management Bridge
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              No Velocity proxy has been added yet. Add a Velocity proxy to configure health monitoring, download <span className="font-mono">VelocityManagerBridge</span>, and pair remote proxy controls.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAddVelocityWizard}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Server className="w-3.5 h-3.5" />
+            Add Velocity Proxy
+          </button>
+        </div>
+      ) : (
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-5 shadow-xs dark:shadow-none">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-xl">
             <div className="flex items-center gap-2">
@@ -567,7 +596,7 @@ export function ProxyConfigPanel({
           <div className="text-right shrink-0">
             <div className="inline-flex items-center gap-2 text-xs font-medium">
               <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
+                className={`w-2 h-2 shrink-0 ${
                   bridge.connected ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
               />
@@ -611,7 +640,7 @@ export function ProxyConfigPanel({
 
         {/* Connection URL & Token */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 Bridge WebSocket URL
@@ -639,7 +668,7 @@ export function ProxyConfigPanel({
             </div>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 <KeyRound className="w-3 h-3" />
@@ -699,7 +728,7 @@ export function ProxyConfigPanel({
         </div>
 
         {confirmRotateToken && (
-          <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <span>
@@ -712,7 +741,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={rotatingToken}
                 onClick={() => setConfirmRotateToken(false)}
-                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
@@ -720,7 +749,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={rotatingToken}
                 onClick={handleRotateToken}
-                className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white rounded-lg cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white cursor-pointer"
               >
                 {rotatingToken ? 'Rotating...' : 'Confirm Rotate'}
               </button>
@@ -729,7 +758,7 @@ export function ProxyConfigPanel({
         )}
 
         {bridge.connected && bridge.updateAvailable && (
-          <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
             <ArrowUpCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <span>
               A newer <span className="font-mono">VelocityManagerBridge</span> release is bundled (
@@ -753,7 +782,7 @@ export function ProxyConfigPanel({
                   type="button"
                   disabled={downloadingAsset !== null}
                   onClick={() => handleDownloadAsset('jar', 'velocitymanager-bridge.jar')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   {downloadingAsset === 'jar' ? 'Downloading...' : 'Download Plugin JAR'}
@@ -764,7 +793,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={downloadingAsset !== null}
                 onClick={() => handleDownloadAsset('bundle', 'velocitymanager-bridge-kit.zip')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   bridge.hasPrebuiltJar
                     ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -778,7 +807,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={downloadingAsset !== null}
                 onClick={() => handleDownloadAsset('config', 'config.properties')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloadingAsset === 'config' ? 'Exporting...' : 'Download config.properties'}
@@ -800,7 +829,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={!bridge.connected || reloadingProxy}
                 onClick={handleReloadProxy}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${reloadingProxy ? 'animate-spin' : ''}`} />
                 {reloadingProxy ? 'Reloading...' : 'Reload Velocity'}
@@ -810,7 +839,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={!bridge.connected || shuttingDownProxy}
                 onClick={() => setConfirmShutdown((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/30 text-rose-700 dark:text-rose-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Power className="w-3.5 h-3.5" />
                 Graceful Shutdown
@@ -820,7 +849,7 @@ export function ProxyConfigPanel({
         </div>
 
         {confirmShutdown && bridge.connected && (
-          <div className="p-4 rounded-lg bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/60 space-y-3">
+          <div className="p-4 bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/60 space-y-3">
             <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>
@@ -833,7 +862,7 @@ export function ProxyConfigPanel({
                 value={shutdownReason}
                 onChange={(e) => setShutdownReason(e.target.value)}
                 placeholder="Optional shutdown reason (e.g. Server maintenance restart)"
-                className="flex-1 min-w-[220px] px-3 py-1.5 text-xs bg-white dark:bg-[#0A0E17] border border-rose-200 dark:border-rose-800/70 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-rose-500"
+                className="flex-1 min-w-[220px] px-3 py-1.5 text-xs bg-white dark:bg-[#0A0E17] border border-rose-200 dark:border-rose-800/70 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-rose-500"
               />
               <button
                 type="button"
@@ -842,7 +871,7 @@ export function ProxyConfigPanel({
                   setConfirmShutdown(false);
                   setShutdownReason('');
                 }}
-                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
@@ -850,7 +879,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={shuttingDownProxy}
                 onClick={handleConfirmShutdown}
-                className="px-3.5 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white rounded-lg cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white cursor-pointer"
               >
                 {shuttingDownProxy ? 'Shutting Down...' : 'Confirm Shutdown'}
               </button>
@@ -858,9 +887,10 @@ export function ProxyConfigPanel({
           </div>
         )}
       </div>
+      )}
 
       {/* Standard Minecraft Server Node Bridge */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-5 shadow-xs dark:shadow-none">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-xl">
             <div className="flex items-center gap-2">
@@ -877,7 +907,7 @@ export function ProxyConfigPanel({
           <div className="text-right shrink-0">
             <div className="inline-flex items-center gap-2 text-xs font-medium">
               <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
+                className={`w-2 h-2 shrink-0 ${
                   connectedNodeBridges > 0 ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
                 }`}
               />
@@ -918,7 +948,7 @@ export function ProxyConfigPanel({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 Node Bridge WebSocket URL
@@ -946,7 +976,7 @@ export function ProxyConfigPanel({
             </div>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                 Registered Minecraft Servers
@@ -961,7 +991,7 @@ export function ProxyConfigPanel({
             <button
               type="button"
               onClick={() => onOpenNodeSetupInServers(backends[0]?.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Manage in Servers</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -976,7 +1006,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={downloadingAsset !== null}
                 onClick={handleDownloadNodeJar}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloadingAsset === 'node-jar'
@@ -992,14 +1022,14 @@ export function ProxyConfigPanel({
                   key={node.id}
                   type="button"
                   onClick={() => onOpenNodeSetupInServers(node.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                     nodeOutdated
                       ? 'bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 border-amber-300 dark:border-amber-800/70 text-amber-800 dark:text-amber-200'
                       : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                   }`}
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    className={`w-1.5 h-1.5 shrink-0 ${
                       nodeOutdated
                         ? 'bg-amber-500'
                         : node.nodeBridge?.connected
@@ -1027,9 +1057,10 @@ export function ProxyConfigPanel({
       </div>
 
       {/* Managed Velocity Server Endpoint */}
+      {proxyConfigured && (
       <form
         onSubmit={handleSave}
-        className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none"
+        className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-5 shadow-xs dark:shadow-none"
       >
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -1049,7 +1080,7 @@ export function ProxyConfigPanel({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="velocity-proxy"
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -1060,7 +1091,7 @@ export function ProxyConfigPanel({
             <select
               value={probeIntervalMs}
               onChange={(e) => setProbeIntervalMs(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums cursor-pointer"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums cursor-pointer"
             >
               <option value="5000">5000 ms (5s — Default)</option>
               <option value="10000">10000 ms (10s)</option>
@@ -1082,7 +1113,7 @@ export function ProxyConfigPanel({
               value={host}
               onChange={(e) => setHost(e.target.value)}
               placeholder="127.0.0.1"
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -1095,7 +1126,7 @@ export function ProxyConfigPanel({
               max={65535}
               value={port}
               onChange={(e) => setPort(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-emerald-500"
             />
           </div>
         </div>
@@ -1104,28 +1135,29 @@ export function ProxyConfigPanel({
           <button
             type="submit"
             disabled={saving}
-            className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
           >
             {saving ? 'Applying...' : 'Save & Apply Server'}
           </button>
         </div>
       </form>
+      )}
 
       {/* Health Probe Control */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4 shadow-xs dark:shadow-none">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 flex flex-wrap items-center justify-between gap-4 shadow-xs dark:shadow-none">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Health & Latency Checks</h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Run an immediate latency check against your Velocity server or pause background RTT checks.
+            Run an immediate latency check against your configured servers or pause background RTT checks.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={probing}
+            disabled={probing || (!proxyConfigured && backends.length === 0)}
             onClick={handleProbeNow}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
             {probing ? 'Checking...' : 'Check Now'}
@@ -1135,7 +1167,7 @@ export function ProxyConfigPanel({
             type="button"
             disabled={togglingPause}
             onClick={handleTogglePaused}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               status === 'paused'
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                 : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300'
@@ -1159,7 +1191,7 @@ export function ProxyConfigPanel({
       {/* Latency & Statistics Storage (SQLite) */}
       <form
         onSubmit={handleSaveSqliteConfig}
-        className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none"
+        className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-5 shadow-xs dark:shadow-none"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-xl">
@@ -1176,7 +1208,7 @@ export function ProxyConfigPanel({
 
           <div className="inline-flex items-center gap-2 text-xs font-medium shrink-0">
             <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
+              className={`w-2 h-2 shrink-0 ${
                 telemetryStorage.sqliteEnabled ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
               }`}
             />
@@ -1193,7 +1225,7 @@ export function ProxyConfigPanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
             <div>
               <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
                 Persist Latency History in SQLite
@@ -1207,12 +1239,12 @@ export function ProxyConfigPanel({
               role="switch"
               aria-checked={sqliteEnabledInput}
               onClick={() => setSqliteEnabledInput((prev) => !prev)}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center transition-colors cursor-pointer ${
                 sqliteEnabledInput ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
               }`}
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                className={`inline-block h-4 w-4 transform bg-white transition-transform ${
                   sqliteEnabledInput ? 'translate-x-6' : 'translate-x-1'
                 }`}
               />
@@ -1226,7 +1258,7 @@ export function ProxyConfigPanel({
             <select
               value={retentionHoursInput}
               onChange={(e) => setRetentionHoursInput(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="1">1 Hour</option>
               <option value="6">6 Hours</option>
@@ -1242,25 +1274,25 @@ export function ProxyConfigPanel({
 
         {/* Live SQLite Database Metrics */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+          <div className="p-3 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">Stored Samples</div>
             <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {sqliteStats ? sqliteStats.sampleCount.toLocaleString() : loadingSqliteStats ? '...' : '0'}
             </div>
           </div>
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+          <div className="p-3 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">Tracked Servers</div>
             <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {sqliteStats ? sqliteStats.serverCount : loadingSqliteStats ? '...' : '0'}
             </div>
           </div>
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+          <div className="p-3 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">Database Size</div>
             <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {sqliteStats ? formatBytes(sqliteStats.dbSizeBytes) : loadingSqliteStats ? '...' : '0 B'}
             </div>
           </div>
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
+          <div className="p-3 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">Oldest Sample</div>
             <div className="mt-1 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate">
               {sqliteStats?.oldestTimestamp
@@ -1282,7 +1314,7 @@ export function ProxyConfigPanel({
               type="button"
               disabled={loadingSqliteStats}
               onClick={handleRefreshSqliteStats}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingSqliteStats ? 'animate-spin' : ''}`} />
               Refresh Stats
@@ -1292,7 +1324,7 @@ export function ProxyConfigPanel({
               type="button"
               disabled={clearingHistory || (sqliteStats?.sampleCount ?? 0) === 0}
               onClick={() => setConfirmClearHistory((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-500/30 text-rose-700 dark:text-rose-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Clear History
@@ -1302,14 +1334,14 @@ export function ProxyConfigPanel({
           <button
             type="submit"
             disabled={savingSqliteConfig}
-            className="px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {savingSqliteConfig ? 'Saving...' : 'Save Storage Settings'}
           </button>
         </div>
 
         {confirmClearHistory && (
-          <div className="p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="p-3.5 bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-800/60 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>
@@ -1321,7 +1353,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={clearingHistory}
                 onClick={() => setConfirmClearHistory(false)}
-                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1329,7 +1361,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={clearingHistory}
                 onClick={handleConfirmClearSqliteHistory}
-                className="px-3 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white rounded-lg cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white cursor-pointer"
               >
                 {clearingHistory ? 'Clearing...' : 'Confirm Clear'}
               </button>
@@ -1339,7 +1371,7 @@ export function ProxyConfigPanel({
       </form>
 
       {/* Configuration Backup & Restore */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4 shadow-xs dark:shadow-none">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-4 shadow-xs dark:shadow-none">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="max-w-lg">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -1364,7 +1396,7 @@ export function ProxyConfigPanel({
               type="button"
               disabled={downloadingBackup}
               onClick={handleDownloadBackup}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               {downloadingBackup ? 'Exporting...' : 'Download Backup'}
@@ -1374,7 +1406,7 @@ export function ProxyConfigPanel({
               type="button"
               disabled={restoringBackup}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
               Restore Backup
@@ -1383,17 +1415,16 @@ export function ProxyConfigPanel({
         </div>
 
         {stagedBackup && (
-          <div className="p-4 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+          <div className="p-4 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 text-xs font-medium text-slate-900 dark:text-slate-100">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span className="truncate">Ready to restore: {stagedBackup.fileName}</span>
               </div>
               <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                Proxy: {stagedBackup.payload.proxy.name} ({stagedBackup.payload.proxy.host}:
-                {stagedBackup.payload.proxy.port} ·{' '}
-                {stagedBackup.payload.proxy.probeIntervalMs / 1000}s) · Backends:{' '}
-                {stagedBackup.payload.backends.length}
+                {stagedBackup.payload.proxy
+                  ? `Proxy: ${stagedBackup.payload.proxy.name} (${stagedBackup.payload.proxy.host}:${stagedBackup.payload.proxy.port} · ${stagedBackup.payload.proxy.probeIntervalMs / 1000}s)`
+                  : 'Proxy: None'} · Backends: {stagedBackup.payload.backends.length}
               </div>
             </div>
 
@@ -1402,7 +1433,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={restoringBackup}
                 onClick={() => setStagedBackup(null)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 Cancel
@@ -1411,7 +1442,7 @@ export function ProxyConfigPanel({
                 type="button"
                 disabled={restoringBackup}
                 onClick={handleConfirmRestore}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {restoringBackup ? 'Restoring...' : 'Confirm Restore'}
@@ -1422,7 +1453,7 @@ export function ProxyConfigPanel({
       </div>
 
       {/* Application & Bundled Version Info */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 shadow-xs dark:shadow-none">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 shadow-xs dark:shadow-none">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
@@ -1430,7 +1461,7 @@ export function ProxyConfigPanel({
                 About VelocityManager
               </h2>
               {isBetaVersion(appVersion) && (
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
                   Beta
                 </span>
               )}

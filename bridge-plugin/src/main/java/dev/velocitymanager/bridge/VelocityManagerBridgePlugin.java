@@ -289,6 +289,22 @@ public class VelocityManagerBridgePlugin {
             p.addProperty("version", desc.getVersion().orElse("unknown"));
             p.addProperty("description", desc.getDescription().orElse(""));
             p.addProperty("authors", String.join(", ", desc.getAuthors()));
+            container.getInstance().ifPresent(instance -> {
+                try {
+                    if (instance.getClass().getProtectionDomain() != null
+                        && instance.getClass().getProtectionDomain().getCodeSource() != null
+                        && instance.getClass().getProtectionDomain().getCodeSource().getLocation() != null) {
+                        Path sourcePath = Path.of(
+                            instance.getClass().getProtectionDomain().getCodeSource().getLocation().toURI()
+                        );
+                        Path fileName = sourcePath.getFileName();
+                        if (fileName != null && fileName.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                            p.addProperty("fileName", fileName.toString());
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            });
             arr.add(p);
         }
         return arr;

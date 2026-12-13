@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -18,16 +18,50 @@ import {
 import type { AuthStatusResponse } from './types/velocity';
 import { useVelocitySocket } from './hooks/useVelocitySocket';
 import { useTheme } from './hooks/useTheme';
-import { OverviewPanel } from './components/OverviewPanel';
-import { BackendNodesPanel } from './components/BackendNodesPanel';
-import { PlayersPanel } from './components/PlayersPanel';
-import { HangarPluginsPanel } from './components/HangarPluginsPanel';
-import { ServerPluginsPlaceholder } from './components/ServerPluginsPlaceholder';
-import { ProxyConfigPanel } from './components/ProxyConfigPanel';
-import { TerminalPanel } from './components/TerminalPanel';
 import { SetupWizard } from './components/SetupWizard';
 import { LoginScreen } from './components/LoginScreen';
+import { AddVelocityWizardModal } from './components/AddVelocityWizardModal';
 import { APP_VERSION, formatVersionDisplay, isBetaVersion } from './utils/appVersion';
+
+const OverviewPanel = lazy(() =>
+  import('./components/OverviewPanel').then((m) => ({ default: m.OverviewPanel }))
+);
+const BackendNodesPanel = lazy(() =>
+  import('./components/BackendNodesPanel').then((m) => ({ default: m.BackendNodesPanel }))
+);
+const PlayersPanel = lazy(() =>
+  import('./components/PlayersPanel').then((m) => ({ default: m.PlayersPanel }))
+);
+const HangarPluginsPanel = lazy(() =>
+  import('./components/HangarPluginsPanel').then((m) => ({ default: m.HangarPluginsPanel }))
+);
+const ServerPluginsPlaceholder = lazy(() =>
+  import('./components/ServerPluginsPlaceholder').then((m) => ({
+    default: m.ServerPluginsPlaceholder,
+  }))
+);
+const ProxyConfigPanel = lazy(() =>
+  import('./components/ProxyConfigPanel').then((m) => ({ default: m.ProxyConfigPanel }))
+);
+const TerminalPanel = lazy(() =>
+  import('./components/TerminalPanel').then((m) => ({ default: m.TerminalPanel }))
+);
+
+function PanelLoadingFallback() {
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div
+            key={i}
+            className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 h-28 animate-pulse"
+          />
+        ))}
+      </div>
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 h-80 animate-pulse"/>
+    </div>
+  );
+}
 
 type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
 type PluginsSubTab = 'velocity' | 'servers';
@@ -105,6 +139,7 @@ export default function App() {
     probeNow,
     setMonitoringPaused,
     updateProxyConfig,
+    testServerConnection,
     downloadConfigBackup,
     restoreConfigBackup,
     addBackendNode,
@@ -155,14 +190,16 @@ export default function App() {
   const [pairingNodeId, setPairingNodeId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [probingNow, setProbingNow] = useState(false);
+  const [addVelocityWizardOpen, setAddVelocityWizardOpen] = useState(false);
+  const [openAddServerTrigger, setOpenAddServerTrigger] = useState(0);
 
   if (authChecking) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4 animate-pulse">
-          <div className="h-6 w-40 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className="h-4 w-64 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className="h-10 w-full bg-slate-200 dark:bg-slate-800 rounded-lg" />
+        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-4 animate-pulse">
+          <div className="h-6 w-40 bg-slate-200 dark:bg-slate-800"/>
+          <div className="h-4 w-64 bg-slate-200 dark:bg-slate-800"/>
+          <div className="h-10 w-full bg-slate-200 dark:bg-slate-800"/>
         </div>
       </div>
     );
@@ -171,7 +208,7 @@ export default function App() {
   if (authCheckError) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-[#0A0E17] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-4">
+        <div className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-4">
           <h1 className="text-lg font-semibold">Unable to reach server</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">{authCheckError}</p>
           <button
@@ -180,7 +217,7 @@ export default function App() {
               setAuthChecking(true);
               void checkAuthStatus();
             }}
-            className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
           >
             Retry
           </button>
@@ -223,7 +260,9 @@ export default function App() {
     );
   }
 
-  const totalServerCount = state ? state.backends.length + 1 : undefined;
+  const totalServerCount = state
+    ? state.backends.length + (state.proxyConfigured ? 1 : 0)
+    : undefined;
 
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof Activity; count?: number }> = [
     { id: 'overview', label: 'Overview', Icon: Activity },
@@ -310,7 +349,7 @@ export default function App() {
                 VelocityManager
               </span>
               {isBetaVersion(resolvedAppVersion) && (
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
+                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
                   Beta
                 </span>
               )}
@@ -337,7 +376,7 @@ export default function App() {
                     type="button"
                     onClick={() => selectTab(id)}
                     aria-expanded={isPlugins ? pluginsMenuOpen : undefined}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
@@ -371,7 +410,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => selectPluginsSubTab('velocity')}
-                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           activeTab === 'plugins' && pluginsSubTab === 'velocity'
                             ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
@@ -388,7 +427,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => selectPluginsSubTab('servers')}
-                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           activeTab === 'plugins' && pluginsSubTab === 'servers'
                             ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/40'
@@ -407,15 +446,25 @@ export default function App() {
         <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400 space-y-2">
           <div className="space-y-1">
             <div className="font-medium text-slate-800 dark:text-slate-300 truncate">
-              {state?.config.name || 'Velocity Proxy'}
+              {state?.proxyConfigured
+                ? state.config.name
+                : state
+                ? 'No Velocity Proxy'
+                : 'Velocity Proxy'}
             </div>
             <div className="font-mono tabular-nums text-slate-500 truncate">
-              {state ? `${state.config.host}:${state.config.port}` : 'Connecting...'}
+              {!state
+                ? 'Connecting...'
+                : state.proxyConfigured
+                ? `${state.config.host}:${state.config.port}`
+                : state.backends.length > 0
+                ? `${state.backends.length} Minecraft server${state.backends.length === 1 ? '' : 's'}`
+                : 'Add a server to begin'}
             </div>
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
+              className={`w-2 h-2 shrink-0 ${
                 wsState === 'connected'
                   ? 'bg-emerald-500'
                   : wsState === 'connecting'
@@ -431,16 +480,18 @@ export default function App() {
                 : 'Reconnecting Stream'}
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                state?.bridge.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
-              }`}
-            />
-            <span>
-              {state?.bridge.connected ? 'Bridge Plugin Online' : 'Bridge Plugin Offline'}
-            </span>
-          </div>
+          {state?.proxyConfigured && (
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 shrink-0 ${
+                  state.bridge.connected ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+              />
+              <span>
+                {state.bridge.connected ? 'Bridge Plugin Online' : 'Bridge Plugin Offline'}
+              </span>
+            </div>
+          )}
           <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/70 flex items-center justify-between gap-2">
             <span className="truncate font-mono text-slate-700 dark:text-slate-300">
               {authUsername || 'admin'}
@@ -484,7 +535,9 @@ export default function App() {
           <div className="flex items-center gap-3 shrink-0">
             <span className="hidden sm:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
               {wsState === 'connected'
-                ? state?.status === 'paused'
+                ? !state?.proxyConfigured && (state?.backends.length ?? 0) === 0
+                  ? 'Ready'
+                  : state?.status === 'paused'
                   ? 'Paused'
                   : `Live · ${(state?.config.probeIntervalMs ?? 5000) / 1000}s`
                 : 'Syncing...'}
@@ -494,7 +547,7 @@ export default function App() {
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {theme === 'dark' ? (
                 <>
@@ -511,8 +564,8 @@ export default function App() {
             <button
               type="button"
               onClick={handleProbeNow}
-              disabled={!state || probingNow}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={!state || probingNow || (!state.proxyConfigured && state.backends.length === 0)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${probingNow ? 'animate-spin' : ''}`} />
               Health Check
@@ -522,7 +575,7 @@ export default function App() {
 
         <main className="flex-1 p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
           {actionError && (
-            <div className="mb-6 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-sm text-rose-800 dark:text-rose-200">
+            <div className="mb-6 flex items-center justify-between gap-3 px-4 py-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-sm text-rose-800 dark:text-rose-200">
               <span>{actionError}</span>
               <button
                 type="button"
@@ -535,19 +588,11 @@ export default function App() {
           )}
 
           {!state ? (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 h-28 animate-pulse"
-                  />
-                ))}
-              </div>
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl h-80 animate-pulse" />
-            </div>
-          ) : activeTab === 'overview' ? (
-            <OverviewPanel
+            <PanelLoadingFallback />
+          ) : (
+            <Suspense fallback={<PanelLoadingFallback />}>
+              {activeTab === 'overview' ? (
+                <OverviewPanel
               state={state}
               onProbeProxy={probeNow}
               onPingNode={pingBackendNode}
@@ -563,12 +608,20 @@ export default function App() {
                 }
                 setActiveTab(tab);
               }}
+              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
+              onOpenAddMinecraftServer={() => {
+                setVelocityConfigOpen(false);
+                setServerConfigNodeId(null);
+                setOpenAddServerTrigger((n) => n + 1);
+                setActiveTab('nodes');
+              }}
               onRevealBridgeToken={revealBridgeToken}
               onDownloadBridgeAsset={downloadBridgeAsset}
               onFetchLatencyHistory={fetchLatencyHistory}
             />
           ) : activeTab === 'nodes' ? (
             <BackendNodesPanel
+              proxyConfigured={state.proxyConfigured}
               proxyConfig={state.config}
               proxyStatus={state.status}
               proxyMetrics={state.metrics}
@@ -579,11 +632,14 @@ export default function App() {
               hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
               latestNodeBridgeVersion={state.latestNodeBridgeVersion}
               initialPairingNodeId={pairingNodeId}
+              openAddServerTrigger={openAddServerTrigger}
               velocityConfigOpen={velocityConfigOpen}
               serverConfigNodeId={serverConfigNodeId}
               onSetVelocityConfigOpen={setVelocityConfigOpen}
               onSetServerConfigNodeId={setServerConfigNodeId}
               onClearInitialPairingNode={() => setPairingNodeId(null)}
+              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
+              onTestConnection={testServerConnection}
               onProbeProxy={probeNow}
               onNavigateToBridge={() => setActiveTab('config')}
               onFetchToml={fetchVelocityToml}
@@ -615,6 +671,9 @@ export default function App() {
                 authToken={authToken}
                 onUnauthorized={handleUnauthorized}
                 installedPlugins={state.plugins}
+                pendingPluginRemovals={state.pendingPluginRemovals}
+                proxyName={state.config.name}
+                onlinePlayersCount={state.metrics.onlinePlayers}
                 bridgeConnected={state.bridge.connected}
                 remotePlugins={state.bridge.remotePlugins}
                 onInstallPlugin={installPlugin}
@@ -622,6 +681,7 @@ export default function App() {
                 onUpdatePlugin={updatePlugin}
                 onCheckUpdates={checkPluginUpdates}
                 onUninstallPlugin={uninstallPlugin}
+                onShutdownProxy={shutdownProxy}
               />
             ) : (
               <ServerPluginsPlaceholder
@@ -653,6 +713,7 @@ export default function App() {
           ) : (
             <ProxyConfigPanel
               appVersion={resolvedAppVersion}
+              proxyConfigured={state.proxyConfigured}
               config={state.config}
               status={state.status}
               bridge={state.bridge}
@@ -661,6 +722,7 @@ export default function App() {
               hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
               latestNodeBridgeVersion={state.latestNodeBridgeVersion}
               telemetryStorage={state.telemetryStorage}
+              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
               onUpdateConfig={updateProxyConfig}
               onProbeNow={probeNow}
               onSetMonitoringPaused={setMonitoringPaused}
@@ -684,9 +746,19 @@ export default function App() {
               onUpdateSqliteStorage={updateSqliteStorageConfig}
               onClearSqliteHistory={clearSqliteLatencyHistory}
             />
+              )}
+            </Suspense>
           )}
         </main>
       </div>
+
+      <AddVelocityWizardModal
+        open={addVelocityWizardOpen}
+        onClose={() => setAddVelocityWizardOpen(false)}
+        onTestConnection={testServerConnection}
+        onSaveProxy={updateProxyConfig}
+        onRestoreBackup={restoreConfigBackup}
+      />
     </div>
   );
 }

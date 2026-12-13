@@ -275,8 +275,8 @@ export function VelocityTomlPanel({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-8 text-center space-y-4">
-          <div className="mx-auto w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-8 text-center space-y-4">
+          <div className="mx-auto w-11 h-11 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
             <FileCode2 className="w-5 h-5" />
           </div>
           <div className="max-w-md mx-auto space-y-1.5">
@@ -292,7 +292,7 @@ export function VelocityTomlPanel({
               <button
                 type="button"
                 onClick={onBackToServers}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Servers
@@ -301,7 +301,7 @@ export function VelocityTomlPanel({
             <button
               type="button"
               onClick={onNavigateToBridge}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
               Open Server &amp; Bridge Settings
@@ -363,7 +363,7 @@ export function VelocityTomlPanel({
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {/* Segmented View Mode Toggle */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0D131F] border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0D131F] border border-slate-200 dark:border-slate-800">
             {(
               [
                 { id: 'split', label: 'Split View' },
@@ -379,7 +379,7 @@ export function VelocityTomlPanel({
                   type="button"
                   disabled={disabled}
                   onClick={() => handleSwitchMode(mode.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+                  className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
                     active
                       ? 'bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -395,7 +395,7 @@ export function VelocityTomlPanel({
             type="button"
             disabled={loading || saving || restoring}
             onClick={() => void loadFromBridge()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Reload from Server
@@ -406,7 +406,7 @@ export function VelocityTomlPanel({
               type="button"
               disabled={loading || saving || restoring}
               onClick={() => setConfirmRestore((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Restore Backup
@@ -421,7 +421,7 @@ export function VelocityTomlPanel({
                 setDraftContent(serverContent);
                 setStatusMessage(null);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <Undo2 className="w-3.5 h-3.5" />
               Discard
@@ -432,7 +432,7 @@ export function VelocityTomlPanel({
             type="button"
             disabled={!isDirty || !parsedResult.ok || saving || restoring || loading}
             onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             {saving ? 'Saving & Reloading...' : 'Save & Reload Velocity'}
@@ -442,7 +442,7 @@ export function VelocityTomlPanel({
 
       {/* Inline Restore Confirmation */}
       {confirmRestore && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
@@ -453,7 +453,7 @@ export function VelocityTomlPanel({
             <button
               type="button"
               onClick={() => setConfirmRestore(false)}
-              className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 cursor-pointer"
             >
               Cancel
             </button>
@@ -461,7 +461,7 @@ export function VelocityTomlPanel({
               type="button"
               disabled={restoring}
               onClick={() => void handleRestore()}
-              className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
             >
               {restoring ? 'Restoring...' : 'Confirm Restore & Reload'}
             </button>
@@ -471,7 +471,7 @@ export function VelocityTomlPanel({
 
       {/* Load / Syntax / Save Status Banners */}
       {loadError && (
-        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>{loadError}</span>
@@ -487,7 +487,7 @@ export function VelocityTomlPanel({
       )}
 
       {!loading && !parsedResult.ok && (
-        <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
+        <div className="flex items-center gap-2.5 px-4 py-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-800 dark:text-rose-200">
           <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>
             TOML syntax error
@@ -502,7 +502,7 @@ export function VelocityTomlPanel({
       )}
 
       {requiresRestartNotice && (
-        <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+        <div className="flex items-center gap-2.5 px-4 py-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
           <span>
             Changes to socket-level settings (<span className="font-mono">bind</span>, <span className="font-mono">haproxy-protocol</span>, <span className="font-mono">tcp-fast-open</span>, or <span className="font-mono">query</span>) require a full Velocity restart in addition to <span className="font-mono">velocity reload</span>.
@@ -512,7 +512,7 @@ export function VelocityTomlPanel({
 
       {statusMessage && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs space-y-1.5 ${
+          className={`px-4 py-3 border text-xs space-y-1.5 ${
             statusMessage.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
               : 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
@@ -539,8 +539,8 @@ export function VelocityTomlPanel({
       {/* Loading Skeleton */}
       {loading && !serverContent ? (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl h-96 animate-pulse" />
-          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl h-96 animate-pulse" />
+          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 h-96 animate-pulse"/>
+          <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 h-96 animate-pulse"/>
         </div>
       ) : (
         <div
@@ -552,13 +552,13 @@ export function VelocityTomlPanel({
           {viewMode !== 'raw' && (
             <div className={`${viewMode === 'split' ? 'xl:col-span-6' : ''} space-y-5`}>
               {!formValues ? (
-                <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 text-xs text-slate-600 dark:text-slate-400">
+                <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 text-xs text-slate-600 dark:text-slate-400">
                   Fix the TOML syntax error in the Raw TOML editor to resume Guided Form editing.
                 </div>
               ) : (
                 <>
                   {/* 1. General & Network */}
-                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80">
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         General &amp; Network
@@ -575,7 +575,7 @@ export function VelocityTomlPanel({
                             type="text"
                             value={formValues.bind}
                             onChange={(e) => applyKeyPatch(null, 'bind', e.target.value)}
-                            className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           />
                         </div>
 
@@ -595,7 +595,7 @@ export function VelocityTomlPanel({
                                 Math.max(0, Number(e.target.value) || 0)
                               )
                             }
-                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           />
                         </div>
                       </div>
@@ -608,7 +608,7 @@ export function VelocityTomlPanel({
                           type="text"
                           value={formValues.motd}
                           onChange={(e) => applyKeyPatch(null, 'motd', e.target.value)}
-                          className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                         />
                       </div>
 
@@ -626,7 +626,7 @@ export function VelocityTomlPanel({
                                 e.target.value as PingPassthroughMode
                               )
                             }
-                            className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           >
                             <option value="disabled">disabled</option>
                             <option value="mods">mods</option>
@@ -709,7 +709,7 @@ export function VelocityTomlPanel({
                   </section>
 
                   {/* 2. Player Info Forwarding */}
-                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80">
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Player Info Forwarding
@@ -729,7 +729,7 @@ export function VelocityTomlPanel({
                               e.target.value as ForwardingMode
                             )
                           }
-                          className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                         >
                           <option value="modern">modern (Paper 1.13+ Recommended)</option>
                           <option value="bungeeguard">bungeeguard</option>
@@ -765,13 +765,13 @@ export function VelocityTomlPanel({
                             onChange={(e) =>
                               applyKeyPatch(null, 'forwarding-secret', e.target.value)
                             }
-                            className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           />
                           <button
                             type="button"
                             onClick={() => setShowSecret((v) => !v)}
                             aria-label={showSecret ? 'Hide secret' : 'Reveal secret'}
-                            className="p-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-600 dark:text-slate-300 cursor-pointer"
+                            className="p-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                           >
                             {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
@@ -786,7 +786,7 @@ export function VelocityTomlPanel({
                   </section>
 
                   {/* 3. Servers & Fallback Try Order */}
-                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Backend Servers (<span className="font-mono">[servers]</span>)
@@ -815,7 +815,7 @@ export function VelocityTomlPanel({
                                 );
                                 applyServersUpdate(nextList, nextTry);
                               }}
-                              className="w-32 sm:w-36 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                              className="w-32 sm:w-36 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                             />
                             <input
                               type="text"
@@ -827,7 +827,7 @@ export function VelocityTomlPanel({
                                 );
                                 applyServersUpdate(nextList, formValues.tryOrder);
                               }}
-                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                             />
                             <button
                               type="button"
@@ -851,14 +851,14 @@ export function VelocityTomlPanel({
                           placeholder="name (e.g. survival)"
                           value={newServerName}
                           onChange={(e) => setNewServerName(e.target.value)}
-                          className="w-36 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                          className="w-36 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                         />
                         <input
                           type="text"
                           placeholder="host:port (e.g. 127.0.0.1:25566)"
                           value={newServerAddr}
                           onChange={(e) => setNewServerAddr(e.target.value)}
-                          className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                          className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                         />
                         <button
                           type="button"
@@ -875,7 +875,7 @@ export function VelocityTomlPanel({
                             setNewServerName('');
                             setNewServerAddr('');
                           }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-40"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Add Server
@@ -894,7 +894,7 @@ export function VelocityTomlPanel({
                           {formValues.tryOrder.map((srvName, idx) => (
                             <div
                               key={`${srvName}-${idx}`}
-                              className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-xs"
+                              className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-xs"
                             >
                               <span className="font-mono text-slate-800 dark:text-slate-200">
                                 {idx + 1}. {srvName}
@@ -955,7 +955,7 @@ export function VelocityTomlPanel({
                                   onClick={() =>
                                     applyKeyPatch('servers', 'try', [...formValues.tryOrder, s.name])
                                   }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                                 >
                                   <Plus className="w-3 h-3" />
                                   {s.name}
@@ -968,7 +968,7 @@ export function VelocityTomlPanel({
                   </section>
 
                   {/* 4. Forced Hosts */}
-                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between">
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Forced Hosts (<span className="font-mono">[forced-hosts]</span>)
@@ -995,7 +995,7 @@ export function VelocityTomlPanel({
                                   );
                                   applyForcedHostsUpdate(next);
                                 }}
-                                className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                                className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                               />
                               <input
                                 type="text"
@@ -1015,7 +1015,7 @@ export function VelocityTomlPanel({
                                   applyForcedHostsUpdate(next);
                                 }}
                                 placeholder="lobby, fallback"
-                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                               />
                               <button
                                 type="button"
@@ -1040,14 +1040,14 @@ export function VelocityTomlPanel({
                           placeholder="sub.example.com"
                           value={newForcedHost}
                           onChange={(e) => setNewForcedHost(e.target.value)}
-                          className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                          className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                         />
                         <input
                           type="text"
                           placeholder="lobby, survival"
                           value={newForcedServers}
                           onChange={(e) => setNewForcedServers(e.target.value)}
-                          className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                          className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                         />
                         <button
                           type="button"
@@ -1066,7 +1066,7 @@ export function VelocityTomlPanel({
                             setNewForcedHost('');
                             setNewForcedServers('');
                           }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg cursor-pointer disabled:opacity-40"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-40"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Add Rule
@@ -1076,7 +1076,7 @@ export function VelocityTomlPanel({
                   </section>
 
                   {/* 5. Advanced & Query */}
-                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+                  <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
                     <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80">
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Advanced &amp; GS4 Query
@@ -1099,7 +1099,7 @@ export function VelocityTomlPanel({
                                 Number(e.target.value) || 0
                               )
                             }
-                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                           />
                         </div>
                         <div>
@@ -1117,7 +1117,7 @@ export function VelocityTomlPanel({
                                 Math.max(0, Number(e.target.value) || 0)
                               )
                             }
-                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                           />
                         </div>
                         <div>
@@ -1135,7 +1135,7 @@ export function VelocityTomlPanel({
                                 Math.max(100, Number(e.target.value) || 5000)
                               )
                             }
-                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                           />
                         </div>
                       </div>
@@ -1223,7 +1223,7 @@ export function VelocityTomlPanel({
                                 Math.min(65535, Math.max(1, Number(e.target.value) || 25577))
                               )
                             }
-                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                           />
                         </div>
                         <label className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300 py-2 cursor-pointer">
@@ -1250,7 +1250,7 @@ export function VelocityTomlPanel({
             <section
               className={`${
                 viewMode === 'split' ? 'xl:col-span-6 xl:sticky xl:top-6' : ''
-              } bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col`}
+              } bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden flex flex-col`}
             >
               <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-3">
                 <div>

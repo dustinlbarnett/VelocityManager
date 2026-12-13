@@ -14,7 +14,7 @@ function readPackageVersion(): string {
   } catch {
     // Fallback
   }
-  return '0.1.0-beta';
+  return '0.2.0-beta';
 }
 
 export default defineConfig(() => {

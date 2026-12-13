@@ -258,7 +258,7 @@ export function TerminalPanel({
       </div>
 
       {/* Server Selector Bar */}
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 p-2 flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Console target server selector"
@@ -269,7 +269,7 @@ export function TerminalPanel({
             role="tab"
             aria-selected={isProxyTarget}
             onClick={() => setSelectedTargetId('proxy')}
-            className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isProxyTarget
                 ? 'bg-emerald-600 text-white'
                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
@@ -300,7 +300,7 @@ export function TerminalPanel({
                 role="tab"
                 aria-selected={selected}
                 onClick={() => setSelectedTargetId(node.id)}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   selected
                     ? 'bg-emerald-600 text-white'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
@@ -336,7 +336,7 @@ export function TerminalPanel({
 
       {/* Actionable Pairing Notice when Backend Node Bridge is Offline */}
       {selectedBackend && !activeNodeConnected && (
-        <div className="bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200 min-w-0 flex-1">
             <Link2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <span>
@@ -348,7 +348,7 @@ export function TerminalPanel({
           <button
             type="button"
             onClick={() => onOpenNodePairing(selectedBackend.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Configure Node Bridge
           </button>
@@ -365,17 +365,17 @@ export function TerminalPanel({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter logs by keyword or source..."
-              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
             {(['ALL', 'INFO', 'WARN', 'ERROR', 'CMD'] as const).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
                 onClick={() => setLevelFilter(lvl)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   levelFilter === lvl
                     ? 'bg-slate-900 dark:bg-slate-800 text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -391,7 +391,7 @@ export function TerminalPanel({
           <button
             type="button"
             onClick={() => setFollowOutput((v) => !v)}
-            className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3 py-2 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               followOutput
                 ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
                 : 'bg-white dark:bg-[#111724] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -403,7 +403,7 @@ export function TerminalPanel({
           <button
             type="button"
             onClick={() => void handleClear()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Clear
@@ -412,7 +412,7 @@ export function TerminalPanel({
       </div>
 
       {/* Terminal Viewport + Command Prompt */}
-      <div className="bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col shadow-xs dark:shadow-none">
+      <div className="bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col shadow-xs dark:shadow-none">
         <div
           ref={logViewportRef}
           className="h-[430px] overflow-y-auto p-4 font-mono text-xs leading-6 space-y-0.5 select-text"
@@ -436,7 +436,7 @@ export function TerminalPanel({
             filteredLogs.map((entry) => (
               <div
                 key={entry.id}
-                className="flex items-start gap-2.5 px-2 py-0.5 rounded hover:bg-slate-200/50 dark:hover:bg-slate-900/60"
+                className="flex items-start gap-2.5 px-2 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-900/60"
               >
                 <span className="text-slate-500 tabular-nums shrink-0">
                   [{formatTimestamp(entry.timestamp)}]
@@ -472,7 +472,7 @@ export function TerminalPanel({
               type="button"
               disabled={submitting || (!canSendNodeCommand && cmd !== 'clear')}
               onClick={() => execute(cmd)}
-              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0A0E17] hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0A0E17] hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {cmd}
             </button>
@@ -508,7 +508,7 @@ export function TerminalPanel({
           <button
             type="submit"
             disabled={!commandInput.trim() || submitting || !canSendNodeCommand}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <CornerDownLeft className="w-3.5 h-3.5" />
             Run

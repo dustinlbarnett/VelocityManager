@@ -54,7 +54,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
             VelocityManager
           </span>
           {isBetaVersion(appVersion) && (
-            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 shrink-0">
               Beta
             </span>
           )}
@@ -64,7 +64,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
           type="button"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           {theme === 'dark' ? (
             <>
@@ -83,7 +83,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
       <main className="flex-1 flex items-center justify-center p-6">
         <form
           onSubmit={handleSubmit}
-          className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 sm:p-8 space-y-5"
+          className="w-full max-w-md bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 sm:p-8 space-y-5"
         >
           <div className="space-y-1.5 border-b border-slate-200 dark:border-slate-800/80 pb-4">
             <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
@@ -95,7 +95,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
           </div>
 
           {error && (
-            <div className="flex items-center gap-2.5 px-4 py-3 rounded-lg bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-sm text-rose-800 dark:text-rose-200">
+            <div className="flex items-center gap-2.5 px-4 py-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 text-sm text-rose-800 dark:text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
               <span>{error}</span>
             </div>
@@ -113,7 +113,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="admin"
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
@@ -129,7 +129,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password"
-                  className="w-full pl-3 pr-10 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full pl-3 pr-10 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                 />
                 <button
                   type="button"
@@ -146,7 +146,7 @@ export function LoginScreen({ theme, appVersion, onToggleTheme, onLoginSuccess }
           <button
             type="submit"
             disabled={submitting}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
           >
             <Lock className="w-4 h-4" />
             {submitting ? 'Signing in...' : 'Sign In'}

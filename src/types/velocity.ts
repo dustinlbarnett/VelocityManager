@@ -72,6 +72,16 @@ export interface ConsoleLogEntry {
   message: string;
 }
 
+export type PendingPluginAction = 'install' | 'update' | 'enable' | 'disable';
+
+export interface PendingPluginRemoval {
+  slug: string;
+  name: string;
+  fileName: string;
+  version: string;
+  removedAt: number;
+}
+
 export interface InstalledPlugin {
   slug: string;
   name: string;
@@ -90,6 +100,8 @@ export interface InstalledPlugin {
   hangarUrl: string;
   installedAt: number;
   lastCheckedAt: number;
+  pendingAction?: PendingPluginAction | null;
+  pendingPreviousVersion?: string | null;
 }
 
 export interface HangarProjectSummary {
@@ -130,6 +142,7 @@ export interface BridgeRemotePlugin {
   version: string;
   description: string;
   authors: string;
+  fileName?: string;
 }
 
 export interface BridgeStatus {
@@ -183,6 +196,7 @@ export interface LatencyHistoryQueryResponse {
 
 export interface VelocityDashboardState {
   appVersion: string;
+  proxyConfigured: boolean;
   config: ProxyConfig;
   status: ProxyStatus;
   onlineSince: number | null;
@@ -194,6 +208,7 @@ export interface VelocityDashboardState {
   backends: BackendServer[];
   players: ConnectedPlayer[];
   plugins: InstalledPlugin[];
+  pendingPluginRemovals: PendingPluginRemoval[];
   events: ServerEvent[];
   logs: ConsoleLogEntry[];
   nodeLogs: Record<string, ConsoleLogEntry[]>;
@@ -235,6 +250,7 @@ export interface PluginsDelta {
 }
 
 export interface ProxyStatusPayload {
+  proxyConfigured?: boolean;
   status: ProxyStatus;
   onlineSince?: number | null;
   uptimeSeconds?: number;
@@ -245,6 +261,7 @@ export interface ProxyStatusPayload {
 }
 
 export interface TelemetryTickDelta {
+  proxyConfigured?: boolean;
   status?: ProxyStatus;
   onlineSince?: number | null;
   uptimeSeconds?: number;
@@ -283,7 +300,7 @@ export interface ConfigBackupPayload {
     host: string;
     port: number;
     probeIntervalMs: number;
-  };
+  } | null;
   backends: Array<{
     id: string;
     name: string;
@@ -312,7 +329,8 @@ export type WsServerMessage =
   | { type: 'bridge:updated'; payload: BridgeStatus }
   | { type: 'node:log:new'; payload: { nodeId: string; entry: ConsoleLogEntry } }
   | { type: 'node:logs:cleared'; payload: { nodeId: string; initialLog?: ConsoleLogEntry } }
-  | { type: 'node:bridge:updated'; payload: { nodeId: string; status: NodeBridgeStatus } };
+  | { type: 'node:bridge:updated'; payload: { nodeId: string; status: NodeBridgeStatus } }
+  | { type: 'pendingPluginRemovals:updated'; payload: PendingPluginRemoval[] };
 
 export interface VelocityTomlState {
   content: string;

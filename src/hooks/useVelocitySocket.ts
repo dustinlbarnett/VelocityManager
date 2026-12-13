@@ -14,6 +14,7 @@ import type {
   ServerConfigFilesResponse,
   ServerConfigSaveResult,
   ServerConfigState,
+  SetupTestResult,
   SqliteStorageStats,
   VelocityDashboardState,
   VelocityTomlSaveResult,
@@ -23,6 +24,8 @@ import type {
 } from '../types/velocity';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting';
+
+const PLAYER_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
 
 function applyBackendsDelta(current: BackendServer[], delta: BackendsDelta): BackendServer[] {
   const removedSet = new Set(delta.removed ?? []);
@@ -72,7 +75,7 @@ function applyPlayersDelta(current: ConnectedPlayer[], delta: PlayersDelta): Con
   }
 
   if (orderChanged) {
-    next.sort((a, b) => a.username.localeCompare(b.username, undefined, { sensitivity: 'base' }));
+    next.sort((a, b) => PLAYER_NAME_COLLATOR.compare(a.username, b.username));
   }
 
   return next;
@@ -194,6 +197,8 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
               : prev.latencyHistory;
             return {
               ...prev,
+              proxyConfigured:
+                d.proxyConfigured !== undefined ? d.proxyConfigured : prev.proxyConfigured,
               status: d.status ?? prev.status,
               onlineSince: d.onlineSince !== undefined ? d.onlineSince : prev.onlineSince,
               uptimeSeconds: d.uptimeSeconds ?? prev.uptimeSeconds,
@@ -213,6 +218,8 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
             const p = msg.payload;
             return {
               ...prev,
+              proxyConfigured:
+                p.proxyConfigured !== undefined ? p.proxyConfigured : prev.proxyConfigured,
               status: p.status,
               onlineSince: p.onlineSince !== undefined ? p.onlineSince : prev.onlineSince,
               uptimeSeconds: p.uptimeSeconds ?? prev.uptimeSeconds,
@@ -294,6 +301,10 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
               },
             };
           });
+        } else if (msg.type === 'pendingPluginRemovals:updated') {
+          setState((prev) =>
+            prev ? { ...prev, pendingPluginRemovals: msg.payload } : prev
+          );
         } else if (msg.type === 'node:bridge:updated') {
           setState((prev) => {
             if (!prev) return prev;
@@ -423,10 +434,27 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
   );
 
   const updateProxyConfig = useCallback(
-    (patch: Partial<ProxyConfig>) =>
-      requestJson('/api/proxy/config', {
-        method: 'PUT',
-        body: JSON.stringify(patch),
+    async (patch: Partial<ProxyConfig>) => {
+      const res = await requestJson<{ ok: boolean; config: ProxyConfig; state?: VelocityDashboardState }>(
+        '/api/proxy/config',
+        {
+          method: 'PUT',
+          body: JSON.stringify(patch),
+        }
+      );
+      if (res.state) {
+        setState(res.state);
+      }
+      return res;
+    },
+    [requestJson]
+  );
+
+  const testServerConnection = useCallback(
+    (host: string, port: number) =>
+      requestJson<SetupTestResult>('/api/servers/test-connection', {
+        method: 'POST',
+        body: JSON.stringify({ host, port }),
       }),
     [requestJson]
   );
@@ -896,6 +924,7 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     probeNow,
     setMonitoringPaused,
     updateProxyConfig,
+    testServerConnection,
     downloadConfigBackup,
     restoreConfigBackup,
     addBackendNode,

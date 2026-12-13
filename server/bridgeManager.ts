@@ -299,6 +299,9 @@ export class VelocityBridgeManager {
                 version: String(p.version || 'unknown'),
                 description: String(p.description || ''),
                 authors: String(p.authors || ''),
+                ...(typeof p.fileName === 'string' && p.fileName.trim()
+                  ? { fileName: p.fileName.trim() }
+                  : {}),
               }));
               if (!this.pluginVersion) {
                 const selfPlugin = this.remotePlugins.find(

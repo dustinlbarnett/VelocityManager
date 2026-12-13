@@ -52,6 +52,15 @@ export class StatsDatabase {
   private insertMetricStmt: StatementSync | null = null;
   private pruneLatencyStmt: StatementSync | null = null;
   private pruneMetricsStmt: StatementSync | null = null;
+  private recentProxyHistoryStmt: StatementSync | null = null;
+  private summaryAllStmt: StatementSync | null = null;
+  private summaryServerStmt: StatementSync | null = null;
+  private rawSeriesStmt: StatementSync | null = null;
+  private bucketAllStmt: StatementSync | null = null;
+  private bucketServerStmt: StatementSync | null = null;
+  private clearByServerStmt: StatementSync | null = null;
+  private clearAllStmt: StatementSync | null = null;
+  private storageStatsStmt: StatementSync | null = null;
 
   public init(): void {
     if (this.db) return;
@@ -105,6 +114,64 @@ export class StatsDatabase {
     );
     this.pruneMetricsStmt = db.prepare(
       `DELETE FROM server_metrics WHERE timestamp < ?`
+    );
+    this.recentProxyHistoryStmt = db.prepare(
+      `SELECT timestamp, latency_ms, online_players
+       FROM latency_samples
+       WHERE server_id = '__proxy__' AND timestamp >= ?
+       ORDER BY timestamp DESC
+       LIMIT ?`
+    );
+    this.summaryAllStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
+       FROM latency_samples
+       WHERE timestamp >= ?`
+    );
+    this.summaryServerStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
+       FROM latency_samples
+       WHERE server_id = ? AND timestamp >= ?`
+    );
+    this.rawSeriesStmt = db.prepare(
+      `SELECT timestamp, latency_ms, online_players
+       FROM latency_samples
+       WHERE server_id = ? AND timestamp >= ?
+       ORDER BY timestamp ASC
+       LIMIT ?`
+    );
+    this.bucketAllStmt = db.prepare(
+      `SELECT
+         (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
+         AVG(latency_ms) AS avgMs,
+         MAX(latency_ms) AS maxMs,
+         MAX(online_players) AS players
+       FROM latency_samples
+       WHERE timestamp >= ?
+       GROUP BY bucketTs
+       ORDER BY bucketTs ASC
+       LIMIT ?`
+    );
+    this.bucketServerStmt = db.prepare(
+      `SELECT
+         (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
+         AVG(latency_ms) AS avgMs,
+         MAX(latency_ms) AS maxMs,
+         ROUND(AVG(online_players)) AS players
+       FROM latency_samples
+       WHERE server_id = ? AND timestamp >= ?
+       GROUP BY bucketTs
+       ORDER BY bucketTs ASC
+       LIMIT ?`
+    );
+    this.clearByServerStmt = db.prepare(`DELETE FROM latency_samples WHERE server_id = ?`);
+    this.clearAllStmt = db.prepare(`DELETE FROM latency_samples`);
+    this.storageStatsStmt = db.prepare(
+      `SELECT
+         COUNT(*) AS sampleCount,
+         COUNT(DISTINCT server_id) AS serverCount,
+         MIN(timestamp) AS oldestTimestamp,
+         MAX(timestamp) AS newestTimestamp
+       FROM latency_samples`
     );
 
     this.db = db;
@@ -164,18 +231,10 @@ export class StatsDatabase {
   }
 
   public getRecentProxyHistory(limit = 60, maxAgeMs = 24 * 60 * 60 * 1000): LatencyPoint[] {
-    const db = this.ensureDb();
+    this.ensureDb();
     const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
     const cutoff = Date.now() - maxAgeMs;
-    const rows = db
-      .prepare(
-        `SELECT timestamp, latency_ms, online_players
-         FROM latency_samples
-         WHERE server_id = '__proxy__' AND timestamp >= ?
-         ORDER BY timestamp DESC
-         LIMIT ?`
-      )
-      .all(cutoff, safeLimit) as Array<{
+    const rows = (this.recentProxyHistoryStmt?.all(cutoff, safeLimit) ?? []) as Array<{
       timestamp: number;
       latency_ms: number;
       online_players: number;
@@ -183,12 +242,17 @@ export class StatsDatabase {
 
     rows.reverse();
     const rolling: number[] = [];
+    const scratch: number[] = [];
     return rows.map((row) => {
       rolling.push(row.latency_ms);
       if (rolling.length > 20) rolling.shift();
-      const sorted = [...rolling].sort((a, b) => a - b);
-      const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? row.latency_ms;
-      const p99 = sorted[Math.floor((sorted.length - 1) * 0.99)] ?? row.latency_ms;
+      scratch.length = rolling.length;
+      for (let i = 0; i < rolling.length; i++) {
+        scratch[i] = rolling[i];
+      }
+      scratch.sort((a, b) => a - b);
+      const p95 = scratch[Math.floor((scratch.length - 1) * 0.95)] ?? row.latency_ms;
+      const p99 = scratch[Math.floor((scratch.length - 1) * 0.99)] ?? row.latency_ms;
       return {
         timestamp: Number(row.timestamp),
         avgMs: round1(Number(row.latency_ms)),
@@ -204,7 +268,7 @@ export class StatsDatabase {
     rangeMinutes: number;
     maxPoints?: number;
   }): LatencySeriesQueryResult {
-    const db = this.ensureDb();
+    this.ensureDb();
     const rangeMinutes = Math.min(Math.max(Math.trunc(options.rangeMinutes), 1), 10_080);
     const maxPoints = Math.min(Math.max(Math.trunc(options.maxPoints ?? 120), 10), 300);
     const serverId = options.serverId.trim() || 'all';
@@ -214,20 +278,8 @@ export class StatsDatabase {
     const isAll = serverId === 'all';
 
     const summaryRow = (isAll
-      ? db
-          .prepare(
-            `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
-             FROM latency_samples
-             WHERE timestamp >= ?`
-          )
-          .get(sinceTs)
-      : db
-          .prepare(
-            `SELECT COUNT(*) AS cnt, AVG(latency_ms) AS avgMs, MIN(latency_ms) AS minMs, MAX(latency_ms) AS maxMs
-             FROM latency_samples
-             WHERE server_id = ? AND timestamp >= ?`
-          )
-          .get(serverId, sinceTs)) as {
+      ? this.summaryAllStmt?.get(sinceTs)
+      : this.summaryServerStmt?.get(serverId, sinceTs)) as {
       cnt: number;
       avgMs: number | null;
       minMs: number | null;
@@ -253,27 +305,24 @@ export class StatsDatabase {
     let points: LatencyPoint[] = [];
 
     if (bucketMs === 0 && !isAll) {
-      const rows = db
-        .prepare(
-          `SELECT timestamp, latency_ms, online_players
-           FROM latency_samples
-           WHERE server_id = ? AND timestamp >= ?
-           ORDER BY timestamp ASC
-           LIMIT ?`
-        )
-        .all(serverId, sinceTs, maxPoints) as Array<{
+      const rows = (this.rawSeriesStmt?.all(serverId, sinceTs, maxPoints) ?? []) as Array<{
         timestamp: number;
         latency_ms: number;
         online_players: number;
       }>;
 
       const rolling: number[] = [];
+      const scratch: number[] = [];
       points = rows.map((row) => {
         rolling.push(Number(row.latency_ms));
         if (rolling.length > 20) rolling.shift();
-        const sorted = [...rolling].sort((a, b) => a - b);
-        const p95 = sorted[Math.floor((sorted.length - 1) * 0.95)] ?? row.latency_ms;
-        const p99 = sorted[Math.floor((sorted.length - 1) * 0.99)] ?? row.latency_ms;
+        scratch.length = rolling.length;
+        for (let i = 0; i < rolling.length; i++) {
+          scratch[i] = rolling[i];
+        }
+        scratch.sort((a, b) => a - b);
+        const p95 = scratch[Math.floor((scratch.length - 1) * 0.95)] ?? row.latency_ms;
+        const p99 = scratch[Math.floor((scratch.length - 1) * 0.99)] ?? row.latency_ms;
         return {
           timestamp: Number(row.timestamp),
           avgMs: round1(Number(row.latency_ms)),
@@ -284,34 +333,8 @@ export class StatsDatabase {
       });
     } else {
       const bucketRows = (isAll
-        ? db
-            .prepare(
-              `SELECT
-                 (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
-                 AVG(latency_ms) AS avgMs,
-                 MAX(latency_ms) AS maxMs,
-                 MAX(online_players) AS players
-               FROM latency_samples
-               WHERE timestamp >= ?
-               GROUP BY bucketTs
-               ORDER BY bucketTs ASC
-               LIMIT ?`
-            )
-            .all(bucketMs, bucketMs, sinceTs, maxPoints)
-        : db
-            .prepare(
-              `SELECT
-                 (CAST(timestamp / ? AS INTEGER) * ?) AS bucketTs,
-                 AVG(latency_ms) AS avgMs,
-                 MAX(latency_ms) AS maxMs,
-                 ROUND(AVG(online_players)) AS players
-               FROM latency_samples
-               WHERE server_id = ? AND timestamp >= ?
-               GROUP BY bucketTs
-               ORDER BY bucketTs ASC
-               LIMIT ?`
-            )
-            .all(bucketMs, bucketMs, serverId, sinceTs, maxPoints)) as Array<{
+        ? this.bucketAllStmt?.all(bucketMs, bucketMs, sinceTs, maxPoints) ?? []
+        : this.bucketServerStmt?.all(bucketMs, bucketMs, serverId, sinceTs, maxPoints) ?? []) as Array<{
         bucketTs: number;
         avgMs: number;
         maxMs: number;
@@ -358,11 +381,9 @@ export class StatsDatabase {
     const db = this.ensureDb();
     let deleted = 0;
     if (serverId && serverId !== 'all') {
-      deleted = Number(
-        db.prepare(`DELETE FROM latency_samples WHERE server_id = ?`).run(serverId).changes ?? 0
-      );
+      deleted = Number(this.clearByServerStmt?.run(serverId).changes ?? 0);
     } else {
-      deleted = Number(db.prepare(`DELETE FROM latency_samples`).run().changes ?? 0);
+      deleted = Number(this.clearAllStmt?.run().changes ?? 0);
       db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
     }
     return deleted;
@@ -372,17 +393,8 @@ export class StatsDatabase {
     sqliteEnabled: boolean;
     retentionHours: number;
   }): SqliteStorageStats {
-    const db = this.ensureDb();
-    const row = db
-      .prepare(
-        `SELECT
-           COUNT(*) AS sampleCount,
-           COUNT(DISTINCT server_id) AS serverCount,
-           MIN(timestamp) AS oldestTimestamp,
-           MAX(timestamp) AS newestTimestamp
-         FROM latency_samples`
-      )
-      .get() as {
+    this.ensureDb();
+    const row = this.storageStatsStmt?.get() as {
       sampleCount: number;
       serverCount: number;
       oldestTimestamp: number | null;
@@ -424,6 +436,15 @@ export class StatsDatabase {
       this.insertMetricStmt = null;
       this.pruneLatencyStmt = null;
       this.pruneMetricsStmt = null;
+      this.recentProxyHistoryStmt = null;
+      this.summaryAllStmt = null;
+      this.summaryServerStmt = null;
+      this.rawSeriesStmt = null;
+      this.bucketAllStmt = null;
+      this.bucketServerStmt = null;
+      this.clearByServerStmt = null;
+      this.clearAllStmt = null;
+      this.storageStatsStmt = null;
     }
   }
 }

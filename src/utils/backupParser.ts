@@ -24,28 +24,40 @@ export async function parseConfigBackupFile(file: File): Promise<ConfigBackupPay
     throw new Error(`Unsupported backup schema version (${String(obj.schemaVersion)})`);
   }
 
-  if (!obj.proxy || typeof obj.proxy !== 'object' || Array.isArray(obj.proxy)) {
-    throw new Error('Backup file is missing a valid "proxy" configuration section');
-  }
+  let proxy: ConfigBackupPayload['proxy'] = null;
+  if (obj.proxy === null) {
+    proxy = null;
+  } else {
+    if (!obj.proxy || typeof obj.proxy !== 'object' || Array.isArray(obj.proxy)) {
+      throw new Error('Backup file is missing a valid "proxy" configuration section');
+    }
 
-  const rawProxy = obj.proxy as Record<string, unknown>;
-  const name =
-    typeof rawProxy.name === 'string' && rawProxy.name.trim()
-      ? rawProxy.name.trim().slice(0, 64)
-      : 'velocity-proxy';
-  const host = typeof rawProxy.host === 'string' ? rawProxy.host.trim() : '';
-  const port = Number(rawProxy.port);
-  const rawInterval = Number(rawProxy.probeIntervalMs ?? 5000);
-  const probeIntervalMs = Math.min(
-    Math.max(Number.isFinite(rawInterval) ? Math.trunc(rawInterval) : 5000, 5000),
-    30_000
-  );
+    const rawProxy = obj.proxy as Record<string, unknown>;
+    const name =
+      typeof rawProxy.name === 'string' && rawProxy.name.trim()
+        ? rawProxy.name.trim().slice(0, 64)
+        : 'velocity-proxy';
+    const host = typeof rawProxy.host === 'string' ? rawProxy.host.trim() : '';
+    const port = Number(rawProxy.port);
+    const rawInterval = Number(rawProxy.probeIntervalMs ?? 5000);
+    const probeIntervalMs = Math.min(
+      Math.max(Number.isFinite(rawInterval) ? Math.trunc(rawInterval) : 5000, 5000),
+      30_000
+    );
 
-  if (!host) {
-    throw new Error('Backup proxy configuration is missing a host address');
-  }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('Backup proxy configuration has an invalid port number');
+    if (!host) {
+      throw new Error('Backup proxy configuration is missing a host address');
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Backup proxy configuration has an invalid port number');
+    }
+
+    proxy = {
+      name,
+      host,
+      port,
+      probeIntervalMs,
+    };
   }
 
   const rawBackends = obj.backends === undefined ? [] : obj.backends;
@@ -82,12 +94,7 @@ export async function parseConfigBackupFile(file: File): Promise<ConfigBackupPay
   return {
     schemaVersion: 1,
     exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
-    proxy: {
-      name,
-      host,
-      port,
-      probeIntervalMs,
-    },
+    proxy,
     backends,
   };
 }

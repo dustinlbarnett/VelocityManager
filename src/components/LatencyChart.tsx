@@ -90,7 +90,7 @@ export function LatencyChart({
   };
 
   return (
-    <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 h-full flex flex-col">
+    <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 h-full flex flex-col">
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
@@ -102,14 +102,14 @@ export function LatencyChart({
 
         <div className="flex flex-wrap items-center gap-2">
           {headerControls}
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-xs">
-            <span className="px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium whitespace-nowrap">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 p-1 text-xs">
+            <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium whitespace-nowrap">
               Avg RTT
             </span>
             <button
               type="button"
               onClick={() => setShowP95((v) => !v)}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showP95
                   ? 'bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -120,7 +120,7 @@ export function LatencyChart({
             <button
               type="button"
               onClick={() => setShowP99((v) => !v)}
-              className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showP99
                   ? 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -157,7 +157,7 @@ export function LatencyChart({
 
       <div className="relative w-full flex-1 flex items-center">
         {(isOffline || data.length === 0) && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-[#0A0E17]/60 rounded-lg">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80 dark:bg-[#0A0E17]/60">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
               {isOffline ? 'Telemetry polling is paused' : emptyLabel}
             </span>

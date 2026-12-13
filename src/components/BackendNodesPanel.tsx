@@ -28,6 +28,7 @@ import type {
   ServerConfigFilesResponse,
   ServerConfigSaveResult,
   ServerConfigState,
+  SetupTestResult,
   VelocityTomlSaveResult,
   VelocityTomlState,
 } from '../types/velocity';
@@ -36,6 +37,7 @@ import { ServerConfigPanel } from './ServerConfigPanel';
 import { TruncatedText } from './TruncatedText';
 
 interface BackendNodesPanelProps {
+  proxyConfigured: boolean;
   proxyConfig: ProxyConfig;
   proxyStatus: ProxyStatus;
   proxyMetrics: ProxyMetrics;
@@ -46,11 +48,14 @@ interface BackendNodesPanelProps {
   hasPrebuiltNodeJar: boolean;
   latestNodeBridgeVersion: string;
   initialPairingNodeId?: string | null;
+  openAddServerTrigger?: number;
   velocityConfigOpen: boolean;
   serverConfigNodeId: string | null;
   onSetVelocityConfigOpen: (open: boolean) => void;
   onSetServerConfigNodeId: (nodeId: string | null) => void;
   onClearInitialPairingNode?: () => void;
+  onOpenAddVelocityWizard: () => void;
+  onTestConnection: (host: string, port: number) => Promise<SetupTestResult>;
   onProbeProxy: () => Promise<unknown>;
   onNavigateToBridge: () => void;
   onFetchToml: () => Promise<VelocityTomlState>;
@@ -89,6 +94,7 @@ interface BackendNodesPanelProps {
 }
 
 export function BackendNodesPanel({
+  proxyConfigured,
   proxyConfig,
   proxyStatus,
   proxyMetrics,
@@ -99,11 +105,14 @@ export function BackendNodesPanel({
   hasPrebuiltNodeJar,
   latestNodeBridgeVersion,
   initialPairingNodeId,
+  openAddServerTrigger,
   velocityConfigOpen,
   serverConfigNodeId,
   onSetVelocityConfigOpen,
   onSetServerConfigNodeId,
   onClearInitialPairingNode,
+  onOpenAddVelocityWizard,
+  onTestConnection,
   onProbeProxy,
   onNavigateToBridge,
   onFetchToml,
@@ -125,6 +134,8 @@ export function BackendNodesPanel({
   const [host, setHost] = useState('');
   const [port, setPort] = useState('25565');
   const [maxPlayers, setMaxPlayers] = useState('120');
+  const [testingNode, setTestingNode] = useState(false);
+  const [nodeTestResult, setNodeTestResult] = useState<SetupTestResult | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [probingProxy, setProbingProxy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -142,6 +153,14 @@ export function BackendNodesPanel({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (openAddServerTrigger && openAddServerTrigger > 0) {
+      setShowAddForm(true);
+      setFormError(null);
+      setNodeTestResult(null);
+    }
+  }, [openAddServerTrigger]);
 
   useEffect(() => {
     if (initialPairingNodeId) {
@@ -172,7 +191,7 @@ export function BackendNodesPanel({
     ? backends.find((b) => b.id === serverConfigNodeId) ?? null
     : null;
 
-  if (velocityConfigOpen) {
+  if (velocityConfigOpen && proxyConfigured) {
     return (
       <VelocityTomlPanel
         bridgeConnected={bridge.connected}
@@ -207,6 +226,30 @@ export function BackendNodesPanel({
     );
   }
 
+  const handleTestNodeConnection = async () => {
+    setFormError(null);
+    setNodeTestResult(null);
+    const trimmedHost = host.trim();
+    const parsedPort = Number(port);
+    if (!trimmedHost) {
+      setFormError('Enter a server host or IP address to test.');
+      return;
+    }
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setFormError('Port must be a whole number between 1 and 65535.');
+      return;
+    }
+    setTestingNode(true);
+    try {
+      const result = await onTestConnection(trimmedHost, parsedPort);
+      setNodeTestResult(result);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to test server endpoint');
+    } finally {
+      setTestingNode(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -221,6 +264,7 @@ export function BackendNodesPanel({
       setName('');
       setHost('');
       setPort('25565');
+      setNodeTestResult(null);
       setShowAddForm(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to register server');
@@ -374,28 +418,44 @@ export function BackendNodesPanel({
             Servers
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Manage your Velocity proxy and standard Minecraft servers, edit <span className="font-mono">velocity.toml</span> or server config files, and pair Node Bridge plugins.
+            Manage Velocity proxies and Minecraft servers, edit <span className="font-mono">velocity.toml</span> or server config files, and pair bridge plugins.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddForm((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          {showAddForm ? 'Close Form' : 'Add Minecraft Server'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!proxyConfigured && (
+            <button
+              type="button"
+              onClick={onOpenAddVelocityWizard}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add Velocity Proxy
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddForm((v) => !v);
+              setFormError(null);
+              setNodeTestResult(null);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {showAddForm ? 'Close Form' : 'Add Minecraft Server'}
+          </button>
+        </div>
       </div>
 
       {showAddForm && (
         <form
           onSubmit={handleSubmit}
-          className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+          className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Register Minecraft Server
+              Add Minecraft Server
             </h2>
             <span className="text-xs text-slate-600 dark:text-slate-400">
               {bridge.connected ? 'Registers on Velocity + Health Check' : 'Saved locally + Health Check'}
@@ -403,7 +463,7 @@ export function BackendNodesPanel({
           </div>
 
           {formError && (
-            <div className="text-sm text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-lg px-3 py-2">
+            <div className="text-sm text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 px-3 py-2">
               {formError}
             </div>
           )}
@@ -419,7 +479,7 @@ export function BackendNodesPanel({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. survival-01"
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
               />
             </div>
             <div>
@@ -430,9 +490,12 @@ export function BackendNodesPanel({
                 type="text"
                 required
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                onChange={(e) => {
+                  setHost(e.target.value);
+                  setNodeTestResult(null);
+                }}
                 placeholder="127.0.0.1"
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 font-mono"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 font-mono"
               />
             </div>
             <div>
@@ -445,8 +508,11 @@ export function BackendNodesPanel({
                 min={1}
                 max={65535}
                 value={port}
-                onChange={(e) => setPort(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums"
+                onChange={(e) => {
+                  setPort(e.target.value);
+                  setNodeTestResult(null);
+                }}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums"
               />
             </div>
             <div>
@@ -459,31 +525,115 @@ export function BackendNodesPanel({
                 max={10000}
                 value={maxPlayers}
                 onChange={(e) => setMaxPlayers(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums"
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 font-mono tabular-nums"
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2">
+          {nodeTestResult && (
+            <div
+              className={`p-3.5 border text-xs space-y-1 ${
+                nodeTestResult.reachable
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-100'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 font-medium">
+                <span className="inline-flex items-center gap-1.5">
+                  {nodeTestResult.reachable ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  )}
+                  {nodeTestResult.reachable
+                    ? 'Minecraft server responded'
+                    : 'Server did not respond yet'}
+                </span>
+                {nodeTestResult.reachable && (
+                  <span className="font-mono tabular-nums">
+                    {nodeTestResult.latencyMs.toFixed(1)} ms
+                  </span>
+                )}
+              </div>
+              <div className="text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+                {nodeTestResult.reachable
+                  ? `${nodeTestResult.version || 'Unknown version'} · ${nodeTestResult.onlinePlayers}/${nodeTestResult.maxPlayers} players${
+                      nodeTestResult.motd ? ` · ${nodeTestResult.motd}` : ''
+                    }`
+                  : `${nodeTestResult.error || 'Connection failed'}. You can still add this server now.`}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowAddForm(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              disabled={testingNode || submitting}
+              onClick={handleTestNodeConnection}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
             >
-              Cancel
+              <RefreshCw className={`w-3.5 h-3.5 ${testingNode ? 'animate-spin' : ''}`} />
+              {testingNode ? 'Testing...' : 'Test Connection'}
             </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-lg transition-colors cursor-pointer"
-            >
-              {submitting ? 'Probing...' : 'Register & Probe'}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
+              >
+                {submitting ? 'Probing...' : 'Add & Probe Server'}
+              </button>
+            </div>
           </div>
         </form>
       )}
 
-      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden">
+      {!proxyConfigured && backends.length === 0 ? (
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-10 text-center space-y-4">
+          <div className="w-11 h-11 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto">
+            <Server className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+          </div>
+          <div className="space-y-1 max-w-md mx-auto">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              No servers configured yet
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Add a Velocity reverse proxy or register standard Paper, Spigot, Purpur, or Folia servers to begin health monitoring and bridge management.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onOpenAddVelocityWizard}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Velocity Proxy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddForm(true);
+                setFormError(null);
+                setNodeTestResult(null);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Minecraft Server
+            </button>
+          </div>
+        </div>
+      ) : (
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -500,6 +650,7 @@ export function BackendNodesPanel({
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
               {/* Primary Velocity Proxy Row */}
+              {proxyConfigured && (
               <tr className="bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 transition-colors">
                 <td className="py-3.5 px-5 w-[250px] min-w-[250px] max-w-[250px]">
                   <TruncatedText
@@ -574,7 +725,7 @@ export function BackendNodesPanel({
                     <button
                       type="button"
                       onClick={() => onSetVelocityConfigOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Sliders className="w-3.5 h-3.5" />
                       Velocity Config
@@ -583,7 +734,7 @@ export function BackendNodesPanel({
                       type="button"
                       onClick={handlePingProxy}
                       disabled={probingProxy}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${probingProxy ? 'animate-spin' : ''}`}
@@ -593,7 +744,7 @@ export function BackendNodesPanel({
                     <button
                       type="button"
                       onClick={onNavigateToBridge}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
                       Bridge
@@ -601,6 +752,7 @@ export function BackendNodesPanel({
                   </div>
                 </td>
               </tr>
+              )}
 
               {/* Standard Minecraft Backend Servers */}
               {backends.map((node) => {
@@ -697,7 +849,7 @@ export function BackendNodesPanel({
                             onSetVelocityConfigOpen(false);
                             onSetServerConfigNodeId(node.id);
                           }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Sliders className="w-3.5 h-3.5" />
                           Config
@@ -705,7 +857,7 @@ export function BackendNodesPanel({
                         <button
                           type="button"
                           onClick={() => openPairingFor(node.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             isPairingOpen
                               ? 'bg-emerald-600 text-white'
                               : 'text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700'
@@ -718,7 +870,7 @@ export function BackendNodesPanel({
                           type="button"
                           onClick={() => handlePing(node.id)}
                           disabled={busyId === node.id}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${busyId === node.id ? 'animate-spin' : ''}`}
@@ -729,7 +881,7 @@ export function BackendNodesPanel({
                           type="button"
                           onClick={() => onRemoveNode(node.id)}
                           aria-label={`Remove ${node.name}`}
-                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md transition-colors cursor-pointer"
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -760,10 +912,11 @@ export function BackendNodesPanel({
           </div>
         )}
       </div>
+      )}
 
       {/* Node Bridge Pairing Panel */}
       {pairingNode && (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 space-y-5 shadow-xs dark:shadow-none">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 space-y-5 shadow-xs dark:shadow-none">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
               <div className="flex items-center gap-2">
@@ -781,7 +934,7 @@ export function BackendNodesPanel({
               <div className="text-right">
                 <div className="inline-flex items-center gap-2 text-xs font-medium">
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
+                    className={`w-2 h-2 shrink-0 ${
                       pairingNode.nodeBridge?.connected ? 'bg-emerald-500' : 'bg-amber-500'
                     }`}
                   />
@@ -827,7 +980,7 @@ export function BackendNodesPanel({
                 type="button"
                 onClick={() => openPairingFor(pairingNode.id)}
                 aria-label="Close pairing panel"
-                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -835,7 +988,7 @@ export function BackendNodesPanel({
           </div>
 
           {pairingNode.nodeBridge?.connected && pairingNode.nodeBridge.updateAvailable && (
-            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
               <ArrowUpCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <span>
                 An updated <span className="font-mono">VelocityManagerNodeBridge</span> release is available (
@@ -850,7 +1003,7 @@ export function BackendNodesPanel({
 
           {pairingFeedback && (
             <div
-              className={`px-4 py-2.5 rounded-lg border text-xs ${
+              className={`px-4 py-2.5 border text-xs ${
                 pairingFeedback.type === 'success'
                   ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
                   : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
@@ -862,7 +1015,7 @@ export function BackendNodesPanel({
 
           {/* Endpoint URL & Scoped Secret Token */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                   Node Bridge WebSocket URL
@@ -890,7 +1043,7 @@ export function BackendNodesPanel({
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
+            <div className="p-3.5 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
                   <KeyRound className="w-3 h-3" />
@@ -950,7 +1103,7 @@ export function BackendNodesPanel({
           </div>
 
           {confirmRotateToken && (
-            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <span>
@@ -961,7 +1114,7 @@ export function BackendNodesPanel({
                 <button
                   type="button"
                   onClick={() => setConfirmRotateToken(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -969,7 +1122,7 @@ export function BackendNodesPanel({
                   type="button"
                   disabled={rotatingToken}
                   onClick={handleRotateToken}
-                  className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
                 >
                   {rotatingToken ? 'Rotating...' : 'Confirm Rotate'}
                 </button>
@@ -985,7 +1138,7 @@ export function BackendNodesPanel({
               onClick={() =>
                 handleDownload('bundle', `velocitymanager-node-bridge-${pairingNode.id}.zip`)
               }
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               {downloadingAsset === 'bundle'
@@ -997,7 +1150,7 @@ export function BackendNodesPanel({
               type="button"
               disabled={downloadingAsset !== null}
               onClick={() => handleDownload('config', `config-${pairingNode.id}.yml`)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FileCode2 className="w-3.5 h-3.5" />
               {downloadingAsset === 'config' ? 'Downloading...' : 'Download config.yml'}
@@ -1008,7 +1161,7 @@ export function BackendNodesPanel({
                 type="button"
                 disabled={downloadingAsset !== null}
                 onClick={() => handleDownload('jar', 'velocitymanager-node-bridge.jar')}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloadingAsset === 'jar' ? 'Downloading...' : 'Download Plugin JAR'}

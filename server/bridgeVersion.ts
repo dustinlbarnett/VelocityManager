@@ -82,7 +82,7 @@ export function readPluginVersionFromPom(pomPath: string, fallback = '0.1.0-beta
   return fallback;
 }
 
-export function readAppVersionFromPackageJson(pkgPath: string, fallback = '0.1.0-beta'): string {
+export function readAppVersionFromPackageJson(pkgPath: string, fallback = '0.2.0-beta'): string {
   try {
     const raw = fsSync.readFileSync(pkgPath, 'utf8');
     const parsed = JSON.parse(raw) as { version?: unknown };

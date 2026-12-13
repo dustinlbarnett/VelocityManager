@@ -334,8 +334,8 @@ export function ServerConfigPanel({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-8 text-center space-y-4">
-          <div className="mx-auto w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-8 text-center space-y-4">
+          <div className="mx-auto w-11 h-11 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
             <FileCode2 className="w-5 h-5" />
           </div>
           <div className="max-w-lg mx-auto space-y-1.5">
@@ -352,7 +352,7 @@ export function ServerConfigPanel({
             <button
               type="button"
               onClick={onBackToServers}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Servers
@@ -360,7 +360,7 @@ export function ServerConfigPanel({
             <button
               type="button"
               onClick={() => onOpenNodeBridgeSetup(node.id)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
               Setup Node Bridge for {node.name}
@@ -429,7 +429,7 @@ export function ServerConfigPanel({
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {isPropertiesFile && (
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0D131F] border border-slate-200 dark:border-slate-800 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0D131F] border border-slate-200 dark:border-slate-800">
               {(
                 [
                   { id: 'split', label: 'Split View' },
@@ -443,7 +443,7 @@ export function ServerConfigPanel({
                     key={mode.id}
                     type="button"
                     onClick={() => setViewMode(mode.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -460,7 +460,7 @@ export function ServerConfigPanel({
             type="button"
             disabled={loadingList || loadingFile || saving || restoring}
             onClick={() => void loadFileContent(selectedPath)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingFile || loadingList ? 'animate-spin' : ''}`} />
             Reload
@@ -471,7 +471,7 @@ export function ServerConfigPanel({
               type="button"
               disabled={loadingFile || saving || restoring}
               onClick={() => setConfirmRestore((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Restore Backup
@@ -487,7 +487,7 @@ export function ServerConfigPanel({
                 setStatusMessage(null);
                 setPendingSwitchPath(null);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#111724] dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <Undo2 className="w-3.5 h-3.5" />
               Discard
@@ -498,7 +498,7 @@ export function ServerConfigPanel({
             type="button"
             disabled={!isDirty || !validation.ok || saving || restoring || loadingFile}
             onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             {saving ? 'Saving...' : `Save ${selectedPath.split('/').pop()}`}
@@ -508,7 +508,7 @@ export function ServerConfigPanel({
 
       {/* Config File Tabs */}
       {files.length > 0 && (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-2 flex flex-wrap items-center gap-1.5">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-2 flex flex-wrap items-center gap-1.5">
           {files.map((file) => {
             const active = file.path === selectedPath;
             return (
@@ -516,7 +516,7 @@ export function ServerConfigPanel({
                 key={file.path}
                 type="button"
                 onClick={() => handleSelectFile(file.path)}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-mono transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40 font-medium'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/50 border border-transparent'
@@ -528,7 +528,7 @@ export function ServerConfigPanel({
                 </span>
                 {active && isDirty && (
                   <span
-                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                    className="w-1.5 h-1.5 bg-amber-500 shrink-0"
                     title="Unsaved changes"
                   />
                 )}
@@ -540,7 +540,7 @@ export function ServerConfigPanel({
 
       {/* Unsaved Switch Confirmation */}
       {pendingSwitchPath && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
@@ -552,14 +552,14 @@ export function ServerConfigPanel({
             <button
               type="button"
               onClick={() => setPendingSwitchPath(null)}
-              className="px-3 py-1.5 font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md cursor-pointer"
+              className="px-3 py-1.5 font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
             >
               Stay Here
             </button>
             <button
               type="button"
               onClick={() => void loadFileContent(pendingSwitchPath)}
-              className="px-3 py-1.5 font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-md cursor-pointer"
+              className="px-3 py-1.5 font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
             >
               Discard &amp; Switch
             </button>
@@ -569,7 +569,7 @@ export function ServerConfigPanel({
 
       {/* Restore Backup Confirmation */}
       {confirmRestore && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
@@ -581,7 +581,7 @@ export function ServerConfigPanel({
             <button
               type="button"
               onClick={() => setConfirmRestore(false)}
-              className="px-3 py-1.5 font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md cursor-pointer"
+              className="px-3 py-1.5 font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
             >
               Cancel
             </button>
@@ -589,7 +589,7 @@ export function ServerConfigPanel({
               type="button"
               disabled={restoring}
               onClick={() => void handleRestore()}
-              className="px-3 py-1.5 font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-md cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 font-medium bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
             >
               {restoring ? 'Restoring...' : 'Confirm Restore'}
             </button>
@@ -599,12 +599,12 @@ export function ServerConfigPanel({
 
       {/* Error / Success Messages */}
       {loadError && (
-        <div className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200">
+        <div className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200">
           <span>{loadError}</span>
           <button
             type="button"
             onClick={() => void loadFileListAndInitial()}
-            className="px-3 py-1.5 font-medium bg-rose-600 hover:bg-rose-500 text-white rounded-md cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3 py-1.5 font-medium bg-rose-600 hover:bg-rose-500 text-white cursor-pointer whitespace-nowrap shrink-0"
           >
             Retry
           </button>
@@ -613,7 +613,7 @@ export function ServerConfigPanel({
 
       {statusMessage && (
         <div
-          className={`rounded-xl px-4 py-3 border text-xs flex items-center gap-2 ${
+          className={`px-4 py-3 border text-xs flex items-center gap-2 ${
             statusMessage.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
               : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
@@ -629,7 +629,7 @@ export function ServerConfigPanel({
       )}
 
       {!loadingFile && draftContent && !validation.ok && (
-        <div className="rounded-xl px-4 py-3 border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200 flex items-center gap-2">
+        <div className="px-4 py-3 border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
           <span>{validation.error}</span>
         </div>
@@ -637,7 +637,7 @@ export function ServerConfigPanel({
 
       {/* Guidance & Restart Notice */}
       {activeSpec && !loadError && (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-3 text-xs text-slate-600 dark:text-slate-400 space-y-1">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 px-4 py-3 text-xs text-slate-600 dark:text-slate-400 space-y-1">
           <div className="font-medium text-slate-800 dark:text-slate-200">
             {activeSpec.description}
           </div>
@@ -652,9 +652,9 @@ export function ServerConfigPanel({
 
       {/* Loading Skeleton */}
       {(loadingList || loadingFile) && !draftContent ? (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-6 h-96 animate-pulse" />
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-6 h-96 animate-pulse"/>
       ) : files.length === 0 && !loadingList && !loadError ? (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-8 text-center text-xs text-slate-600 dark:text-slate-400">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-8 text-center text-xs text-slate-600 dark:text-slate-400">
           No standard server configuration files were found in <span className="font-mono">{node.name}</span>&apos;s root directory.
         </div>
       ) : isPropertiesFile ? (
@@ -667,7 +667,7 @@ export function ServerConfigPanel({
           {(viewMode === 'split' || viewMode === 'form') && (
             <div className={`${viewMode === 'split' ? 'xl:col-span-6' : ''} space-y-5`}>
               {/* Identity & Access */}
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 space-y-4">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Identity, Network &amp; Security
                 </h2>
@@ -681,7 +681,7 @@ export function ServerConfigPanel({
                       type="text"
                       value={propMap['motd'] ?? ''}
                       onChange={(e) => applyPropertyPatch({ motd: e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
 
@@ -696,7 +696,7 @@ export function ServerConfigPanel({
                         max={65535}
                         value={propMap['server-port'] ?? '25565'}
                         onChange={(e) => applyPropertyPatch({ 'server-port': e.target.value })}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                     <div>
@@ -709,7 +709,7 @@ export function ServerConfigPanel({
                         max={100000}
                         value={propMap['max-players'] ?? '20'}
                         onChange={(e) => applyPropertyPatch({ 'max-players': e.target.value })}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                   </div>
@@ -727,7 +727,7 @@ export function ServerConfigPanel({
                       return (
                         <label
                           key={toggle.key}
-                          className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 cursor-pointer"
+                          className="flex items-center justify-between gap-3 px-3 py-2 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 cursor-pointer"
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
@@ -753,7 +753,7 @@ export function ServerConfigPanel({
               </div>
 
               {/* Gameplay & Rules */}
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 space-y-4">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Gameplay &amp; Rules
                 </h2>
@@ -766,7 +766,7 @@ export function ServerConfigPanel({
                     <select
                       value={propMap['gamemode'] ?? 'survival'}
                       onChange={(e) => applyPropertyPatch({ gamemode: e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     >
                       <option value="survival">survival</option>
                       <option value="creative">creative</option>
@@ -782,7 +782,7 @@ export function ServerConfigPanel({
                     <select
                       value={propMap['difficulty'] ?? 'easy'}
                       onChange={(e) => applyPropertyPatch({ difficulty: e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     >
                       <option value="peaceful">peaceful</option>
                       <option value="easy">easy</option>
@@ -803,7 +803,7 @@ export function ServerConfigPanel({
                       onChange={(e) =>
                         applyPropertyPatch({ 'spawn-protection': e.target.value })
                       }
-                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
@@ -827,7 +827,7 @@ export function ServerConfigPanel({
                     return (
                       <label
                         key={toggle.key}
-                        className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 cursor-pointer"
+                        className="flex items-center justify-between gap-3 px-3 py-2 bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 cursor-pointer"
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
@@ -852,7 +852,7 @@ export function ServerConfigPanel({
               </div>
 
               {/* World & Performance */}
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 space-y-4">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   World &amp; Simulation Distances
                 </h2>
@@ -866,7 +866,7 @@ export function ServerConfigPanel({
                       type="text"
                       value={propMap['level-name'] ?? 'world'}
                       onChange={(e) => applyPropertyPatch({ 'level-name': e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -877,7 +877,7 @@ export function ServerConfigPanel({
                       type="text"
                       value={propMap['level-seed'] ?? ''}
                       onChange={(e) => applyPropertyPatch({ 'level-seed': e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -888,7 +888,7 @@ export function ServerConfigPanel({
                       type="text"
                       value={propMap['level-type'] ?? 'minecraft:normal'}
                       onChange={(e) => applyPropertyPatch({ 'level-type': e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
@@ -904,7 +904,7 @@ export function ServerConfigPanel({
                       max={32}
                       value={propMap['view-distance'] ?? '10'}
                       onChange={(e) => applyPropertyPatch({ 'view-distance': e.target.value })}
-                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -919,7 +919,7 @@ export function ServerConfigPanel({
                       onChange={(e) =>
                         applyPropertyPatch({ 'simulation-distance': e.target.value })
                       }
-                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -934,14 +934,14 @@ export function ServerConfigPanel({
                       onChange={(e) =>
                         applyPropertyPatch({ 'network-compression-threshold': e.target.value })
                       }
-                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
               </div>
 
               {/* Searchable Remaining Properties */}
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 space-y-3">
+              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     All Other Properties ({otherProperties.length})
@@ -953,12 +953,12 @@ export function ServerConfigPanel({
                       value={otherSearch}
                       onChange={(e) => setOtherSearch(e.target.value)}
                       placeholder="Filter keys..."
-                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
 
-                <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-lg">
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/70 border border-slate-200 dark:border-slate-800">
                   {otherProperties.length === 0 ? (
                     <div className="px-3 py-4 text-xs text-slate-500 text-center">
                       No matching properties found.
@@ -977,7 +977,7 @@ export function ServerConfigPanel({
                           aria-label={entry.key}
                           value={entry.value}
                           onChange={(e) => applyPropertyPatch({ [entry.key]: e.target.value })}
-                          className="flex-1 min-w-[140px] px-2.5 py-1 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                          className="flex-1 min-w-[140px] px-2.5 py-1 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                         />
                       </div>
                     ))
@@ -990,14 +990,14 @@ export function ServerConfigPanel({
                     placeholder="property-key"
                     value={newPropKey}
                     onChange={(e) => setNewPropKey(e.target.value)}
-                    className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                    className="w-44 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                   />
                   <input
                     type="text"
                     placeholder="value"
                     value={newPropValue}
                     onChange={(e) => setNewPropValue(e.target.value)}
-                    className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                    className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
                   />
                   <button
                     type="button"
@@ -1009,7 +1009,7 @@ export function ServerConfigPanel({
                       setNewPropKey('');
                       setNewPropValue('');
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Set Key
@@ -1022,7 +1022,7 @@ export function ServerConfigPanel({
           {/* Raw server.properties Text Editor */}
           {(viewMode === 'split' || viewMode === 'raw') && (
             <div className={`${viewMode === 'split' ? 'xl:col-span-6' : ''}`}>
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col h-full">
+              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden flex flex-col h-full">
                 <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                   <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
                     server.properties
@@ -1047,7 +1047,7 @@ export function ServerConfigPanel({
         </div>
       ) : (
         /* YAML Config Editor (bukkit.yml, spigot.yml, config/paper-global.yml, purpur.yml, etc.) */
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col">
+        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />

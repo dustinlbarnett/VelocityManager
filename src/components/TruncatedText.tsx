@@ -27,7 +27,7 @@ export function TruncatedText({ text, className = '' }: TruncatedTextProps) {
       {isTruncated && (
         <div
           role="tooltip"
-          className="hidden group-hover/tip:block absolute left-0 bottom-full mb-1.5 z-40 w-72 max-w-[calc(100vw-3rem)] px-2.5 py-1.5 rounded-lg text-xs font-normal leading-snug whitespace-pre-line break-words pointer-events-none bg-slate-900 text-slate-100 dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-md"
+          className="hidden group-hover/tip:block absolute left-0 bottom-full mb-1.5 z-40 w-72 max-w-[calc(100vw-3rem)] px-2.5 py-1.5 text-xs font-normal leading-snug whitespace-pre-line break-words pointer-events-none bg-slate-900 text-slate-100 dark:bg-slate-800 dark:text-slate-100 border border-slate-700/80 shadow-md"
         >
           {text}
         </div>
