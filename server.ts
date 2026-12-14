@@ -6,11 +6,14 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   AuthStatusResponse,
+  BridgeRemotePlugin,
+  InstalledPlugin,
   ServerConfigFileMeta,
   SetupTestResult,
   WsClientMessage,
   WsServerMessage,
 } from './src/types/velocity.ts';
+import { findMatchingRemotePlugin, pluginVersionsMatch } from './src/utils/pluginRuntime.ts';
 import {
   checkAllPluginUpdates,
   clearAllPendingPluginActions,
@@ -249,6 +252,180 @@ async function bootstrap() {
   }
 
   let bridgeRestartedSinceLastSnapshot = false;
+  let reconcilingBridgePlugins = false;
+  const reconciledMismatchKeys = new Set<string>();
+
+  function collectSupersededPluginFiles(
+    plugin: InstalledPlugin,
+    prevPlugin: InstalledPlugin | undefined,
+    remotePlugins: BridgeRemotePlugin[]
+  ): string[] {
+    const currentLower = plugin.fileName.toLowerCase();
+    const seenLower = new Set<string>([currentLower]);
+    const candidates: string[] = [];
+
+    const addCandidate = (raw?: string | null) => {
+      if (!raw) return;
+      const base = path.basename(raw.trim()).replace(/\.disabled$/i, '');
+      const lower = base.toLowerCase();
+      if (!base || !lower.endsWith('.jar') || seenLower.has(lower)) return;
+      if (lower.includes('velocitymanagerbridge')) return;
+      seenLower.add(lower);
+      candidates.push(base);
+    };
+
+    if (prevPlugin) {
+      addCandidate(prevPlugin.fileName);
+    }
+    const matchedNew = findMatchingRemotePlugin(plugin, remotePlugins);
+    if (matchedNew?.fileName) {
+      addCandidate(matchedNew.fileName);
+    }
+    if (prevPlugin) {
+      const matchedPrev = findMatchingRemotePlugin(prevPlugin, remotePlugins);
+      if (matchedPrev?.fileName) {
+        addCandidate(matchedPrev.fileName);
+      }
+    }
+    return candidates;
+  }
+
+  async function removeRemotePluginFiles(fileNames: string[]): Promise<{
+    removed: string[];
+    disabled: string[];
+    failed: Array<{ fileName: string; reason: string }>;
+  }> {
+    const removed: string[] = [];
+    const disabled: string[] = [];
+    const failed: Array<{ fileName: string; reason: string }> = [];
+
+    for (const fileName of fileNames) {
+      try {
+        const res = await bridgeManager.callRpc('plugin.uninstall', { fileName });
+        if (res.ok) {
+          removed.push(fileName);
+          continue;
+        }
+        throw new Error(res.message || 'Uninstall RPC returned failure');
+      } catch (uninstallErr) {
+        // Fallback: rename to .jar.disabled if deletion fails (e.g. locked file)
+        try {
+          const toggleRes = await bridgeManager.callRpc('plugin.toggle', {
+            fileName,
+            enabled: false,
+          });
+          if (toggleRes.ok) {
+            disabled.push(fileName);
+            continue;
+          }
+          throw new Error(toggleRes.message || 'Toggle fallback failed');
+        } catch {
+          const reason =
+            uninstallErr instanceof Error ? uninstallErr.message : 'Unable to remove old JAR';
+          failed.push({ fileName, reason });
+          const warnEvt = engine.addEvent(
+            'plugin',
+            'warning',
+            `Could not remove superseded plugin file ${fileName} on Velocity (${reason}). Delete or disable it in your proxy plugins/ folder before restarting.`
+          );
+          broadcast({ type: 'event:new', payload: warnEvt });
+          const latestLog = engine.getLatestLog();
+          if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+        }
+      }
+    }
+
+    return { removed, disabled, failed };
+  }
+
+  async function reconcileStagedPluginsWithBridge(
+    remotePlugins: BridgeRemotePlugin[],
+    options?: { force?: boolean }
+  ): Promise<void> {
+    if (!bridgeManager.isConnected() || reconcilingBridgePlugins) return;
+    reconcilingBridgePlugins = true;
+    try {
+      const stagedPlugins = engine.getState().plugins;
+      let updatedManifestList: InstalledPlugin[] | null = null;
+
+      for (const plugin of stagedPlugins) {
+        const matched = findMatchingRemotePlugin(plugin, remotePlugins);
+
+        if (!plugin.enabled) {
+          if (matched?.fileName) {
+            const key = `disable:${plugin.slug}:${matched.fileName}`;
+            if (options?.force || !reconciledMismatchKeys.has(key)) {
+              reconciledMismatchKeys.add(key);
+              await bridgeManager
+                .callRpc('plugin.toggle', { fileName: matched.fileName, enabled: false })
+                .catch(() => undefined);
+            }
+          }
+          continue;
+        }
+
+        const remoteFileDiffers = Boolean(
+          matched?.fileName && matched.fileName.toLowerCase() !== plugin.fileName.toLowerCase()
+        );
+        const unexpectedVersionMismatch = Boolean(
+          matched &&
+            !plugin.pendingAction &&
+            matched.version &&
+            !pluginVersionsMatch(plugin.installedVersion, matched.version)
+        );
+        const missingFromProxy = !matched;
+
+        if (!remoteFileDiffers && !unexpectedVersionMismatch && !missingFromProxy) {
+          continue;
+        }
+
+        const key = `sync:${plugin.slug}:${plugin.installedVersion}:${plugin.fileName}:${matched?.fileName || 'none'}:${matched?.version || 'none'}`;
+        if (!options?.force && reconciledMismatchKeys.has(key)) {
+          continue;
+        }
+        reconciledMismatchKeys.add(key);
+
+        const binary = await readPluginBinaryForBridge(plugin).catch(() => null);
+        if (binary) {
+          const installRes = await bridgeManager
+            .callRpc('plugin.install', binary, 60_000)
+            .catch(() => ({ ok: false }));
+          if (installRes.ok) {
+            if (!plugin.pendingAction) {
+              updatedManifestList = await setPluginPendingAction(
+                plugin.slug,
+                matched ? 'update' : 'install',
+                matched?.version && matched.version !== 'unknown' ? matched.version : null
+              ).catch(() => updatedManifestList);
+            }
+          }
+        }
+
+        if (remoteFileDiffers && matched?.fileName) {
+          const cleanup = await removeRemotePluginFiles([matched.fileName]);
+          if (cleanup.removed.length > 0 || cleanup.disabled.length > 0) {
+            const evt = engine.addEvent(
+              'plugin',
+              'info',
+              `Cleaned up superseded ${plugin.name} JAR (${matched.fileName}) so Velocity loads ${plugin.fileName} on restart`
+            );
+            broadcast({ type: 'event:new', payload: evt });
+            const latestLog = engine.getLatestLog();
+            if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+          }
+        }
+      }
+
+      if (updatedManifestList) {
+        const delta = engine.setPlugins(updatedManifestList);
+        if (delta) {
+          broadcast({ type: 'plugins:delta', payload: delta });
+        }
+      }
+    } finally {
+      reconcilingBridgePlugins = false;
+    }
+  }
 
   bridgeManager.attachWebSocketServer(wssBridge, {
     getExpectedToken: () => persistedConfig?.bridge?.token ?? null,
@@ -257,6 +434,7 @@ async function bootstrap() {
       const bridgeStatus = buildCurrentBridgeStatus();
       if (!bridgeStatus.connected) {
         bridgeRestartedSinceLastSnapshot = true;
+        reconciledMismatchKeys.clear();
       }
       const { messages } = engine.setBridgeStatus(bridgeStatus);
       broadcastAll(messages);
@@ -283,7 +461,12 @@ async function bootstrap() {
               }
             }
           })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => {
+            void reconcileStagedPluginsWithBridge(snapshot.plugins || []).catch(() => undefined);
+          });
+      } else {
+        void reconcileStagedPluginsWithBridge(snapshot.plugins || []).catch(() => undefined);
       }
       const nextVersion = engine.getCurrentVersion();
       if (nextVersion && nextVersion !== prevVersion) {
@@ -1449,6 +1632,9 @@ async function bootstrap() {
         typeof req.body?.reason === 'string'
           ? req.body.reason.replace(/[\r\n\0]/g, ' ').trim().slice(0, 200)
           : '';
+      await reconcileStagedPluginsWithBridge(engine.getState().bridge.remotePlugins, {
+        force: true,
+      }).catch(() => undefined);
       const result = await bridgeManager.callRpc('proxy.shutdown', { reason });
       const evt = engine.addEvent(
         'proxy',
@@ -2090,6 +2276,7 @@ async function bootstrap() {
       const slug = String(req.body?.slug || '');
       const version = req.body?.version ? String(req.body.version) : undefined;
       const prevPlugin = engine.getPluginBySlug(slug);
+      const remotePluginsSnapshot = engine.getState().bridge.remotePlugins;
       const { plugin, allPlugins } = await installHangarPlugin(slug, version);
       let latestPlugins = allPlugins;
 
@@ -2101,10 +2288,20 @@ async function bootstrap() {
             .callRpc('plugin.install', binary, 60_000)
             .catch(() => ({ ok: false }));
           syncedToProxy = rpcRes.ok;
-          if (rpcRes.ok && !plugin.enabled) {
-            await bridgeManager
-              .callRpc('plugin.toggle', { fileName: plugin.fileName, enabled: false })
-              .catch(() => undefined);
+          if (rpcRes.ok) {
+            const superseded = collectSupersededPluginFiles(
+              plugin,
+              prevPlugin,
+              remotePluginsSnapshot
+            );
+            if (superseded.length > 0) {
+              await removeRemotePluginFiles(superseded);
+            }
+            if (!plugin.enabled) {
+              await bridgeManager
+                .callRpc('plugin.toggle', { fileName: plugin.fileName, enabled: false })
+                .catch(() => undefined);
+            }
           }
         }
       }
@@ -2200,6 +2397,7 @@ async function bootstrap() {
   app.post('/api/plugins/:slug/update', requireAuth, async (req, res) => {
     try {
       const prevPlugin = engine.getPluginBySlug(req.params.slug);
+      const remotePluginsSnapshot = engine.getState().bridge.remotePlugins;
       const { plugin, allPlugins } = await installHangarPlugin(req.params.slug, undefined, {
         preferredChannel: prevPlugin?.channel || 'Release',
       });
@@ -2213,6 +2411,16 @@ async function bootstrap() {
             .callRpc('plugin.install', binary, 60_000)
             .catch(() => ({ ok: false }));
           syncedToProxy = rpcRes.ok;
+          if (rpcRes.ok) {
+            const superseded = collectSupersededPluginFiles(
+              plugin,
+              prevPlugin,
+              remotePluginsSnapshot
+            );
+            if (superseded.length > 0) {
+              await removeRemotePluginFiles(superseded);
+            }
+          }
         }
       }
 

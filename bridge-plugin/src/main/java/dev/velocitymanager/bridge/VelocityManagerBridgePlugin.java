@@ -539,8 +539,24 @@ public class VelocityManagerBridgePlugin {
 
                 case "plugin.uninstall" -> {
                     String cleanName = sanitizeJarFileName(params.get("fileName").getAsString(), false);
-                    Files.deleteIfExists(confinePluginPath(cleanName));
-                    Files.deleteIfExists(confinePluginPath(cleanName + ".disabled"));
+                    Path enabledPath = confinePluginPath(cleanName);
+                    Path disabledPath = confinePluginPath(cleanName + ".disabled");
+                    Files.deleteIfExists(disabledPath);
+                    if (Files.exists(enabledPath)) {
+                        try {
+                            Files.delete(enabledPath);
+                        } catch (IOException lockEx) {
+                            try {
+                                Files.move(enabledPath, disabledPath, StandardCopyOption.REPLACE_EXISTING);
+                            } catch (IOException moveEx) {
+                                enabledPath.toFile().deleteOnExit();
+                                sendRpcResult(id, true, "Scheduled " + cleanName + " for removal on proxy exit", null);
+                                return;
+                            }
+                            sendRpcResult(id, true, "Disabled locked " + cleanName + " in Velocity plugins/ (" + lockEx.getMessage() + ")", null);
+                            return;
+                        }
+                    }
                     sendRpcResult(id, true, "Removed " + cleanName + " from Velocity plugins/", null);
                 }
 
