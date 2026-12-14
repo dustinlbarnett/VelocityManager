@@ -368,11 +368,12 @@ export async function getHangarProjectDetails(
 export async function getHangarProjectVersions(
   slug: string,
   limit = 12,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; channel?: string }
 ): Promise<HangarVersionInfo[]> {
   const safeSlug = assertValidSlug(slug);
   const clampedLimit = Math.min(Math.max(limit, 1), 25);
-  const cacheKey = `${safeSlug.toLowerCase()}:${clampedLimit}`;
+  const channel = options?.channel?.trim() ? options.channel.trim().slice(0, 40) : '';
+  const cacheKey = `${safeSlug.toLowerCase()}:${clampedLimit}:${channel.toLowerCase() || '*'}`;
 
   if (!options?.bypassCache) {
     const cached = readTtlCache(hangarVersionsCache, cacheKey);
@@ -381,7 +382,13 @@ export async function getHangarProjectVersions(
     if (existingReq) return existingReq;
   }
 
-  const url = `${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions?platform=VELOCITY&limit=${clampedLimit}`;
+  const urlObj = new URL(`${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions`);
+  urlObj.searchParams.set('platform', 'VELOCITY');
+  urlObj.searchParams.set('limit', String(clampedLimit));
+  if (channel) {
+    urlObj.searchParams.set('channel', channel);
+  }
+  const url = urlObj.toString();
 
   const reqPromise = (async () => {
     const res = await fetch(url, {
@@ -450,37 +457,142 @@ export async function getHangarProjectVersions(
   return reqPromise;
 }
 
+function pickBestInstallableVersion(versions: HangarVersionInfo[]): HangarVersionInfo | undefined {
+  return (
+    versions.find((v) => Boolean(v.downloadUrl || v.externalUrl)) || versions[0]
+  );
+}
+
+function normalizeComparableVersion(version: string | null | undefined): string {
+  return (version || '').trim().replace(/^v(?=\d)/i, '').toLowerCase();
+}
+
+export async function getHangarProjectVersionsWithReleases(
+  slug: string,
+  limit = 15,
+  options?: { bypassCache?: boolean }
+): Promise<HangarVersionInfo[]> {
+  const [recentVersions, releaseVersions] = await Promise.all([
+    getHangarProjectVersions(slug, limit, options),
+    getHangarProjectVersions(slug, 5, { ...options, channel: 'Release' }).catch(() => []),
+  ]);
+  if (releaseVersions.length === 0) return recentVersions;
+
+  const seenIds = new Set(recentVersions.map((v) => v.id));
+  const merged = [...recentVersions];
+  for (const rel of releaseVersions) {
+    if (!seenIds.has(rel.id)) {
+      seenIds.add(rel.id);
+      merged.push(rel);
+    }
+  }
+  merged.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  return merged;
+}
+
+export async function resolveTargetLatestVersion(
+  slug: string,
+  installedChannel?: string | null,
+  options?: { bypassCache?: boolean }
+): Promise<{
+  latest: HangarVersionInfo | undefined;
+  targetChannel: string;
+}> {
+  const bypassCache = Boolean(options?.bypassCache);
+  const cleanChannel = installedChannel?.trim() || 'Release';
+  const wantsReleaseOnly = !installedChannel?.trim() || cleanChannel.toLowerCase() === 'release';
+
+  if (wantsReleaseOnly) {
+    const releaseVersions = await getHangarProjectVersions(slug, 5, {
+      bypassCache,
+      channel: 'Release',
+    });
+    const latestRelease = pickBestInstallableVersion(releaseVersions);
+    if (latestRelease) {
+      return { latest: latestRelease, targetChannel: latestRelease.channelName };
+    }
+
+    // Only fall back to non-release builds if the Hangar project has no Release channel builds at all
+    const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache });
+    const fallback = pickBestInstallableVersion(anyVersions);
+    return {
+      latest: fallback,
+      targetChannel: fallback?.channelName || cleanChannel,
+    };
+  }
+
+  // Non-release channel (e.g., Snapshot, Beta, Alpha): check same channel and check if a newer Release superseded it
+  const [channelVersions, releaseVersions] = await Promise.all([
+    getHangarProjectVersions(slug, 5, { bypassCache, channel: cleanChannel }),
+    getHangarProjectVersions(slug, 3, { bypassCache, channel: 'Release' }).catch(() => []),
+  ]);
+
+  const latestInChannel = pickBestInstallableVersion(channelVersions);
+  const latestRelease = pickBestInstallableVersion(releaseVersions);
+
+  if (latestRelease && latestInChannel) {
+    const relTs = Date.parse(latestRelease.createdAt);
+    const chanTs = Date.parse(latestInChannel.createdAt);
+    if (Number.isFinite(relTs) && Number.isFinite(chanTs) && relTs > chanTs) {
+      return { latest: latestRelease, targetChannel: latestRelease.channelName };
+    }
+  }
+
+  if (latestInChannel) {
+    return { latest: latestInChannel, targetChannel: latestInChannel.channelName };
+  }
+  if (latestRelease) {
+    return { latest: latestRelease, targetChannel: latestRelease.channelName };
+  }
+
+  const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache });
+  const fallback = pickBestInstallableVersion(anyVersions);
+  return {
+    latest: fallback,
+    targetChannel: fallback?.channelName || cleanChannel,
+  };
+}
+
 export async function getInstalledPlugins(): Promise<InstalledPlugin[]> {
   return readManifest();
 }
 
 export async function installHangarPlugin(
   slug: string,
-  requestedVersion?: string
+  requestedVersion?: string,
+  options?: { preferredChannel?: string }
 ): Promise<{ plugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
   const safeSlug = assertValidSlug(slug);
-  const [details, versions] = await Promise.all([
-    getHangarProjectDetails(safeSlug),
-    getHangarProjectVersions(safeSlug, 15),
-  ]);
+  let chosen: HangarVersionInfo | undefined;
+  let latestVersion: string;
+  let details: HangarProjectSummary;
 
-  if (versions.length === 0) {
-    throw new Error(`No Velocity-compatible versions found on Hangar for ${safeSlug}`);
+  if (requestedVersion) {
+    const [projectDetails, versions] = await Promise.all([
+      getHangarProjectDetails(safeSlug),
+      getHangarProjectVersionsWithReleases(safeSlug, 20),
+    ]);
+    details = projectDetails;
+    chosen = versions.find((v) => v.name === requestedVersion);
+    if (!chosen) {
+      throw new Error(`Requested version ${requestedVersion} was not found on Hangar for ${safeSlug}`);
+    }
+    const targetLatest = await resolveTargetLatestVersion(safeSlug, chosen.channelName);
+    latestVersion = targetLatest.latest?.name || chosen.name;
+  } else {
+    const [projectDetails, targetLatest] = await Promise.all([
+      getHangarProjectDetails(safeSlug),
+      resolveTargetLatestVersion(safeSlug, options?.preferredChannel || 'Release', {
+        bypassCache: true,
+      }),
+    ]);
+    details = projectDetails;
+    chosen = targetLatest.latest;
+    if (!chosen) {
+      throw new Error(`No Velocity-compatible versions found on Hangar for ${safeSlug}`);
+    }
+    latestVersion = chosen.name;
   }
-
-  // Prefer requested version, otherwise latest Release channel, otherwise latest version with downloadUrl
-  const chosen =
-    (requestedVersion ? versions.find((v) => v.name === requestedVersion) : undefined) ||
-    versions.find((v) => v.channelName.toLowerCase() === 'release' && v.downloadUrl) ||
-    versions.find((v) => Boolean(v.downloadUrl)) ||
-    versions[0];
-
-  if (!chosen) {
-    throw new Error(`No installable Velocity release found for ${safeSlug}`);
-  }
-
-  const latestVersion =
-    versions.find((v) => v.channelName.toLowerCase() === 'release')?.name || versions[0].name;
 
   const extraAllowedHosts = new Set<string>();
   if (chosen.externalUrl) {
@@ -600,7 +712,8 @@ export async function installHangarPlugin(
     owner: details.owner,
     installedVersion: chosen.name,
     latestVersion,
-    updateAvailable: chosen.name !== latestVersion,
+    updateAvailable:
+      normalizeComparableVersion(chosen.name) !== normalizeComparableVersion(latestVersion),
     channel: chosen.channelName,
     fileName: path.basename(targetPath),
     sizeBytes: actualSizeBytes,
@@ -770,15 +883,22 @@ export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
     const results = await Promise.all(
       batch.map(async (plugin) => {
         try {
-          const versions = await getHangarProjectVersions(plugin.slug, 8, { bypassCache: true });
-          const latest =
-            versions.find((v) => v.channelName.toLowerCase() === 'release')?.name ||
-            versions[0]?.name ||
-            plugin.latestVersion;
+          const effectiveChannel =
+            plugin.channel?.trim() ||
+            (/snapshot/i.test(plugin.installedVersion) ? 'Snapshot' : 'Release');
+          const { latest } = await resolveTargetLatestVersion(plugin.slug, effectiveChannel, {
+            bypassCache: true,
+          });
+          const latestVersion = latest?.name || plugin.latestVersion;
+          const updateAvailable = Boolean(
+            latestVersion &&
+              normalizeComparableVersion(latestVersion) !==
+                normalizeComparableVersion(plugin.installedVersion)
+          );
           return {
             ...plugin,
-            latestVersion: latest,
-            updateAvailable: Boolean(latest && latest !== plugin.installedVersion),
+            latestVersion,
+            updateAvailable,
             lastCheckedAt: Date.now(),
           };
         } catch {

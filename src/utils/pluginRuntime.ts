@@ -35,7 +35,9 @@ export function pluginVersionsMatch(stagedVersion: string, runningVersion: strin
   const a = normalizePluginVersion(stagedVersion);
   const b = normalizePluginVersion(runningVersion);
   if (!a || !b || b === 'unknown') return false;
-  return a === b;
+  if (a === b) return true;
+  const stripBuild = (v: string) => v.replace(/\+[a-z0-9._-]+$/i, '');
+  return stripBuild(a) === stripBuild(b);
 }
 
 export function findMatchingRemotePlugin(

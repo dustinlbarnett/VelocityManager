@@ -14,7 +14,7 @@ import type {
 import {
   checkAllPluginUpdates,
   clearAllPendingPluginActions,
-  getHangarProjectVersions,
+  getHangarProjectVersionsWithReleases,
   getInstalledPlugins,
   installHangarPlugin,
   readPluginBinaryForBridge,
@@ -121,7 +121,7 @@ async function bootstrap() {
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
   const appVersion = readAppVersionFromPackageJson(
     path.resolve(process.cwd(), 'package.json'),
-    '0.2.0-beta'
+    '0.2.1-beta'
   );
   const latestBridgePluginVersion = readPluginVersionFromPom(
     path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
@@ -2075,7 +2075,7 @@ async function bootstrap() {
 
   app.get('/api/hangar/projects/:slug/versions', requireAuth, async (req, res) => {
     try {
-      const versions = await getHangarProjectVersions(req.params.slug, 15);
+      const versions = await getHangarProjectVersionsWithReleases(req.params.slug, 15);
       res.json({ versions });
     } catch (err) {
       res.status(400).json({
@@ -2200,7 +2200,9 @@ async function bootstrap() {
   app.post('/api/plugins/:slug/update', requireAuth, async (req, res) => {
     try {
       const prevPlugin = engine.getPluginBySlug(req.params.slug);
-      const { plugin, allPlugins } = await installHangarPlugin(req.params.slug);
+      const { plugin, allPlugins } = await installHangarPlugin(req.params.slug, undefined, {
+        preferredChannel: prevPlugin?.channel || 'Release',
+      });
       let latestPlugins = allPlugins;
 
       let syncedToProxy = false;

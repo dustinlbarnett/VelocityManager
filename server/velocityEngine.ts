@@ -193,7 +193,7 @@ export class VelocityTelemetryEngine {
     remoteServerCount: 0,
     remotePlugins: [],
   };
-  private appVersion = '0.2.0-beta';
+  private appVersion = '0.2.1-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
   private latestNodeBridgeVersion = '0.1.0-beta';
