@@ -124,7 +124,7 @@ async function bootstrap() {
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
   const appVersion = readAppVersionFromPackageJson(
     path.resolve(process.cwd(), 'package.json'),
-    '0.2.1-beta'
+    '0.2.2-beta'
   );
   const latestBridgePluginVersion = readPluginVersionFromPom(
     path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
