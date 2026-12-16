@@ -188,12 +188,12 @@ export class VelocityTelemetryEngine {
     lastHeartbeatAt: null,
     proxyVersion: null,
     pluginVersion: null,
-    latestPluginVersion: '0.1.0-beta',
+    latestPluginVersion: '0.2.0-beta',
     updateAvailable: false,
     remoteServerCount: 0,
     remotePlugins: [],
   };
-  private appVersion = '0.2.2-beta';
+  private appVersion = '0.2.3-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
   private latestNodeBridgeVersion = '0.2.0-beta';

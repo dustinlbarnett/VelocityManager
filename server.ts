@@ -124,11 +124,11 @@ async function bootstrap() {
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
   const appVersion = readAppVersionFromPackageJson(
     path.resolve(process.cwd(), 'package.json'),
-    '0.2.2-beta'
+    '0.2.3-beta'
   );
   const latestBridgePluginVersion = readPluginVersionFromPom(
     path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
-    '0.1.0-beta'
+    '0.2.0-beta'
   );
   const latestNodeBridgeVersion = readPluginVersionFromPom(
     path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
@@ -1466,16 +1466,20 @@ async function bootstrap() {
     }
   });
 
+  const translateBridgeTomlRpcError = (rawErr: string): string => {
+    if (rawErr.includes('Unsupported bridge action')) {
+      return `Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v${latestBridgePluginVersion}+) from your Velocity server details in the Servers tab, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.`;
+    }
+    return rawErr;
+  };
+
   // Live Proxy Lifecycle & Player Management (via Velocity Bridge)
   app.get('/api/proxy/toml', requireAuth, async (_req, res) => {
     try {
       const result = await bridgeManager.callRpc('config.read', {}, 15_000);
       if (!result.ok || !result.data || typeof result.data.content !== 'string') {
         const rawErr = result.message || 'Unable to read velocity.toml from bridge';
-        const friendlyErr = rawErr.includes('Unsupported bridge action')
-          ? `Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v${latestBridgePluginVersion}+) from your Velocity server details in the Servers tab, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.`
-          : rawErr;
-        res.status(400).json({ error: friendlyErr });
+        res.status(400).json({ error: translateBridgeTomlRpcError(rawErr) });
         return;
       }
       res.json({
@@ -1532,7 +1536,7 @@ async function bootstrap() {
 
       if (!result.ok) {
         res.status(400).json({
-          error: result.message || 'Failed to save velocity.toml',
+          error: translateBridgeTomlRpcError(result.message || 'Failed to save velocity.toml'),
           output: result.output,
         });
         return;
@@ -1579,7 +1583,9 @@ async function bootstrap() {
 
       if (!result.ok || !result.data || typeof result.data.content !== 'string') {
         res.status(400).json({
-          error: result.message || 'Failed to restore velocity.toml backup',
+          error: translateBridgeTomlRpcError(
+            result.message || 'Failed to restore velocity.toml backup'
+          ),
           output: result.output,
         });
         return;

@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Plugin(
     id = "velocitymanager-bridge",
     name = "VelocityManagerBridge",
-    version = "0.1.0-beta",
+    version = "0.2.0-beta",
     description = "Authenticated real-time management bridge for VelocityManager",
     authors = {"VelocityManager"}
 )
@@ -276,7 +276,7 @@ public class VelocityManagerBridgePlugin {
         return proxy.getPluginManager()
             .getPlugin("velocitymanager-bridge")
             .flatMap(container -> container.getDescription().getVersion())
-            .orElse("0.1.0-beta");
+            .orElse("0.2.0-beta");
     }
 
     private JsonArray collectPluginsJson() {

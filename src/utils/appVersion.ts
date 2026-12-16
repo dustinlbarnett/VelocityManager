@@ -3,7 +3,7 @@ declare const __APP_VERSION__: string | undefined;
 export const APP_VERSION: string =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__.trim()
-    : '0.2.2-beta';
+    : '0.2.3-beta';
 
 export function formatVersionDisplay(version?: string | null): string {
   const clean = (version && version.trim()) || APP_VERSION;

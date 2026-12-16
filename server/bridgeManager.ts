@@ -93,8 +93,11 @@ export class VelocityBridgeManager {
     latestPluginVersion?: string;
   }): BridgeStatus {
     const connected = this.isConnected();
-    const latestPluginVersion = options.latestPluginVersion || '0.1.0-beta';
+    const latestPluginVersion = options.latestPluginVersion || '0.2.0-beta';
     const pluginVersion = connected ? this.pluginVersion : null;
+    const outdatedByVersion = isBridgePluginOutdated(pluginVersion, latestPluginVersion, {
+      treatMissingAsOutdated: true,
+    });
     return {
       connected,
       bridgeUrl: options.bridgeUrl,
@@ -105,10 +108,7 @@ export class VelocityBridgeManager {
       proxyVersion: connected ? this.proxyVersion : null,
       pluginVersion,
       latestPluginVersion,
-      updateAvailable: connected
-        ? this.incompatibleActionDetected ||
-          isBridgePluginOutdated(pluginVersion, latestPluginVersion)
-        : false,
+      updateAvailable: connected ? this.incompatibleActionDetected || outdatedByVersion : false,
       remoteServerCount: connected ? this.remoteServerCount : 0,
       remotePlugins: connected ? [...this.remotePlugins] : [],
     };
