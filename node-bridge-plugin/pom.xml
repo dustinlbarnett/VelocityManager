@@ -6,7 +6,7 @@
 
     <groupId>dev.velocitymanager</groupId>
     <artifactId>velocitymanager-node-bridge</artifactId>
-    <version>0.2.0-beta</version>
+    <version>0.2.3-beta</version>
     <packaging>jar</packaging>
     <name>VelocityManagerNodeBridge</name>
     <description>Authenticated live console, command, and config management bridge plugin for Paper, Spigot, and Folia backend servers</description>

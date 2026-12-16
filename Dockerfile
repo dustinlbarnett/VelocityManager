@@ -3,12 +3,26 @@
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21-alpine AS bridge-builder
 WORKDIR /bridge
 COPY bridge-plugin ./
-RUN mvn -B -q clean package
+COPY package.json /tmp/package.json
+RUN APP_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/package.json | head -n1)" && \
+    if [ -n "$APP_VER" ]; then \
+      awk -v v="$APP_VER" '!done && /<version>[^<]*<\/version>/ { sub(/<version>[^<]*<\/version>/, "<version>" v "</version>"); done=1 } { print }' pom.xml > pom.xml.tmp && mv pom.xml.tmp pom.xml && \
+      awk -v v="$APP_VER" '!vdone && /^[[:space:]]*version = "/ { sub(/version = "[^"]*"/, "version = \"" v "\""); vdone=1 } prev ~ /getDescription\(\)\.getVersion\(\)/ { sub(/\.orElse\("[^"]*"\)/, ".orElse(\"" v "\")") } { print; prev=$0 }' src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java > src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java.tmp && \
+      mv src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java.tmp src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java; \
+    fi && \
+    mvn -B -q clean package
 
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21-alpine AS node-bridge-builder
 WORKDIR /node-bridge
 COPY node-bridge-plugin ./
-RUN mvn -B -q clean package
+COPY package.json /tmp/package.json
+RUN APP_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/package.json | head -n1)" && \
+    if [ -n "$APP_VER" ]; then \
+      awk -v v="$APP_VER" '!done && /<version>[^<]*<\/version>/ { sub(/<version>[^<]*<\/version>/, "<version>" v "</version>"); done=1 } { print }' pom.xml > pom.xml.tmp && mv pom.xml.tmp pom.xml && \
+      awk -v v="$APP_VER" '!done && /^version:[[:space:]]*/ { $0 = "version: " v; done=1 } { print }' src/main/resources/plugin.yml > src/main/resources/plugin.yml.tmp && \
+      mv src/main/resources/plugin.yml.tmp src/main/resources/plugin.yml; \
+    fi && \
+    mvn -B -q clean package
 
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app

@@ -68,7 +68,7 @@ export function isBridgePluginOutdated(
   return compareBridgeVersions(installedVersion, latestVersion) < 0;
 }
 
-export function readPluginVersionFromPom(pomPath: string, fallback = '0.2.0-beta'): string {
+export function readPluginVersionFromPom(pomPath: string, fallback = '0.2.3-beta'): string {
   try {
     const xml = fsSync.readFileSync(pomPath, 'utf8');
     // Match the project's own <version> (before <properties> / <dependencies> / <build>)
@@ -81,6 +81,26 @@ export function readPluginVersionFromPom(pomPath: string, fallback = '0.2.0-beta
     // Fallback when pom.xml is absent
   }
   return fallback;
+}
+
+export function stampPomVersion(xml: string, version: string): string {
+  const splitMatch = xml.match(/<(?:properties|dependencies|build)\b/i);
+  if (splitMatch && typeof splitMatch.index === 'number') {
+    const head = xml.slice(0, splitMatch.index);
+    const tail = xml.slice(splitMatch.index);
+    return head.replace(/(<version>\s*)([^<\s]+)(\s*<\/version>)/i, `$1${version}$3`) + tail;
+  }
+  return xml.replace(/(<version>\s*)([^<\s]+)(\s*<\/version>)/i, `$1${version}$3`);
+}
+
+export function stampVelocityPluginJavaVersion(javaSource: string, version: string): string {
+  return javaSource
+    .replace(/(@Plugin\s*\([\s\S]*?\bversion\s*=\s*")[^"]+(")/, `$1${version}$2`)
+    .replace(/(getDescription\(\)\.getVersion\(\)\)?\s*\.orElse\(")[^"]+("\))/, `$1${version}$2`);
+}
+
+export function stampNodePluginYmlVersion(yml: string, version: string): string {
+  return yml.replace(/^version:[ \t]*[^\r\n]+/m, `version: ${version}`);
 }
 
 export function readAppVersionFromPackageJson(pkgPath: string, fallback = '0.2.3-beta'): string {

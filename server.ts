@@ -47,7 +47,12 @@ import {
 import { StatsDatabase } from './server/statsDb.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
 import { BackendNodeBridgeManager } from './server/nodeBridgeManager.ts';
-import { readAppVersionFromPackageJson, readPluginVersionFromPom } from './server/bridgeVersion.ts';
+import {
+  readAppVersionFromPackageJson,
+  stampNodePluginYmlVersion,
+  stampPomVersion,
+  stampVelocityPluginJavaVersion,
+} from './server/bridgeVersion.ts';
 import { createZipArchive } from './server/zipBuilder.ts';
 import { parseVelocityToml } from './src/utils/velocityToml.ts';
 import {
@@ -126,14 +131,8 @@ async function bootstrap() {
     path.resolve(process.cwd(), 'package.json'),
     '0.2.3-beta'
   );
-  const latestBridgePluginVersion = readPluginVersionFromPom(
-    path.join(BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
-    '0.2.0-beta'
-  );
-  const latestNodeBridgeVersion = readPluginVersionFromPom(
-    path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
-    '0.2.0-beta'
-  );
+  const latestBridgePluginVersion = appVersion;
+  const latestNodeBridgeVersion = appVersion;
 
   const [initialPlugins, initialConfig] = await Promise.all([
     getInstalledPlugins(),
@@ -1428,13 +1427,15 @@ async function bootstrap() {
       ].join('\n');
 
       const entries: Array<{ name: string; content: string | Buffer }> = [
-        ...(pomXml ? [{ name: 'velocitymanager-bridge/pom.xml', content: pomXml }] : []),
+        ...(pomXml
+          ? [{ name: 'velocitymanager-bridge/pom.xml', content: stampPomVersion(pomXml, appVersion) }]
+          : []),
         ...(readmeMd ? [{ name: 'velocitymanager-bridge/README.md', content: readmeMd }] : []),
         ...(javaSource
           ? [
               {
                 name: 'velocitymanager-bridge/src/main/java/dev/velocitymanager/bridge/VelocityManagerBridgePlugin.java',
-                content: javaSource,
+                content: stampVelocityPluginJavaVersion(javaSource, appVersion),
               },
             ]
           : []),
@@ -1928,10 +1929,22 @@ async function bootstrap() {
       ].join('\n');
 
       const entries: Array<{ name: string; content: string | Buffer }> = [
-        ...(pomXml ? [{ name: 'velocitymanager-node-bridge/pom.xml', content: pomXml }] : []),
+        ...(pomXml
+          ? [
+              {
+                name: 'velocitymanager-node-bridge/pom.xml',
+                content: stampPomVersion(pomXml, appVersion),
+              },
+            ]
+          : []),
         ...(readmeMd ? [{ name: 'velocitymanager-node-bridge/README.md', content: readmeMd }] : []),
         ...(pluginYml
-          ? [{ name: 'velocitymanager-node-bridge/src/main/resources/plugin.yml', content: pluginYml }]
+          ? [
+              {
+                name: 'velocitymanager-node-bridge/src/main/resources/plugin.yml',
+                content: stampNodePluginYmlVersion(pluginYml, appVersion),
+              },
+            ]
           : []),
         ...(pomXml
           ? [{ name: 'velocitymanager-node-bridge/src/main/resources/config.yml', content: configYml }]
