@@ -132,7 +132,7 @@ async function bootstrap() {
   );
   const latestNodeBridgeVersion = readPluginVersionFromPom(
     path.join(NODE_BRIDGE_PLUGIN_SRC_DIR, 'pom.xml'),
-    '0.1.0-beta'
+    '0.2.0-beta'
   );
 
   const [initialPlugins, initialConfig] = await Promise.all([
@@ -1995,7 +1995,7 @@ async function bootstrap() {
 
   const translateNodeConfigRpcError = (rawErr: string, nodeName: string): string => {
     if (rawErr.includes('Unsupported node bridge action')) {
-      return `Server "${nodeName}" is running an older VelocityManagerNodeBridge plugin JAR. Download the updated Node Bridge Kit (v${latestNodeBridgeVersion}+) from Servers -> Node Bridge, update plugins/velocitymanager-node-bridge.jar on ${nodeName}, and restart it.`;
+      return `Server "${nodeName}" is running an older VelocityManagerNodeBridge plugin JAR. Download the updated Node Bridge Kit (v${latestNodeBridgeVersion}+) by clicking ${nodeName} in Servers -> Overview & Node Bridge, update plugins/velocitymanager-node-bridge.jar on ${nodeName}, and restart it.`;
     }
     return rawErr;
   };

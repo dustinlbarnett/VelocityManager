@@ -37,6 +37,7 @@ interface ActiveNodeConnection {
   lastHeartbeatAt: number;
   serverSoftware: string | null;
   pluginVersion: string | null;
+  incompatibleActionDetected: boolean;
 }
 
 interface PendingNodeRpc {
@@ -73,13 +74,16 @@ export class BackendNodeBridgeManager {
   public getStatusSnapshot(
     nodeId: string,
     tokenMasked: string,
-    latestPluginVersion = '0.1.0-beta'
+    latestPluginVersion = '0.2.0-beta'
   ): NodeBridgeStatus {
     const conn = this.connections.get(nodeId);
     const connected = Boolean(
       conn && conn.socket.authenticated && conn.socket.readyState === WebSocket.OPEN
     );
     const pluginVersion = connected && conn ? conn.pluginVersion : null;
+    const outdatedByVersion = isBridgePluginOutdated(pluginVersion, latestPluginVersion, {
+      treatMissingAsOutdated: true,
+    });
     return {
       connected,
       connectedAt: connected && conn ? conn.connectedAt : null,
@@ -87,7 +91,7 @@ export class BackendNodeBridgeManager {
       serverSoftware: connected && conn ? conn.serverSoftware : null,
       pluginVersion,
       latestPluginVersion,
-      updateAvailable: connected ? isBridgePluginOutdated(pluginVersion, latestPluginVersion) : false,
+      updateAvailable: connected ? Boolean(conn?.incompatibleActionDetected) || outdatedByVersion : false,
       tokenMasked,
     };
   }
@@ -236,6 +240,7 @@ export class BackendNodeBridgeManager {
                 typeof msg.pluginVersion === 'string' && msg.pluginVersion.trim()
                   ? msg.pluginVersion.trim().slice(0, 32)
                   : null,
+              incompatibleActionDetected: false,
             });
 
             ws.send(
@@ -257,6 +262,15 @@ export class BackendNodeBridgeManager {
           conn.lastHeartbeatAt = Date.now();
 
           if (msg.type === 'node:rpc:result' && typeof msg.id === 'string') {
+            if (
+              !msg.ok &&
+              typeof msg.message === 'string' &&
+              msg.message.includes('Unsupported node bridge action') &&
+              !conn.incompatibleActionDetected
+            ) {
+              conn.incompatibleActionDetected = true;
+              callbacks.onConnectionChanged(nodeId);
+            }
             const pending = this.pendingRpcs.get(msg.id);
             if (pending && pending.nodeId === nodeId) {
               clearTimeout(pending.timer);

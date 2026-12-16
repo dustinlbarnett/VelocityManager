@@ -59,10 +59,11 @@ export function compareBridgeVersions(a: string, b: string): number {
 
 export function isBridgePluginOutdated(
   installedVersion: string | null | undefined,
-  latestVersion: string
+  latestVersion: string,
+  options?: { treatMissingAsOutdated?: boolean }
 ): boolean {
   if (!installedVersion || !installedVersion.trim() || installedVersion.trim().toLowerCase() === 'unknown') {
-    return false;
+    return Boolean(options?.treatMissingAsOutdated);
   }
   return compareBridgeVersions(installedVersion, latestVersion) < 0;
 }

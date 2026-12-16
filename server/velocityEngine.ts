@@ -196,7 +196,7 @@ export class VelocityTelemetryEngine {
   private appVersion = '0.2.2-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
-  private latestNodeBridgeVersion = '0.1.0-beta';
+  private latestNodeBridgeVersion = '0.2.0-beta';
 
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();

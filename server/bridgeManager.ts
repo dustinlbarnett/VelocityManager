@@ -73,6 +73,7 @@ export class VelocityBridgeManager {
   private pluginVersion: string | null = null;
   private remoteServerCount = 0;
   private remotePlugins: BridgeRemotePlugin[] = [];
+  private incompatibleActionDetected = false;
   private pendingRpcs = new Map<string, PendingRpc>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private disposed = false;
@@ -104,7 +105,10 @@ export class VelocityBridgeManager {
       proxyVersion: connected ? this.proxyVersion : null,
       pluginVersion,
       latestPluginVersion,
-      updateAvailable: connected ? isBridgePluginOutdated(pluginVersion, latestPluginVersion) : false,
+      updateAvailable: connected
+        ? this.incompatibleActionDetected ||
+          isBridgePluginOutdated(pluginVersion, latestPluginVersion)
+        : false,
       remoteServerCount: connected ? this.remoteServerCount : 0,
       remotePlugins: connected ? [...this.remotePlugins] : [],
     };
@@ -139,6 +143,7 @@ export class VelocityBridgeManager {
     this.pluginVersion = null;
     this.remoteServerCount = 0;
     this.remotePlugins = [];
+    this.incompatibleActionDetected = false;
 
     for (const [id, pending] of this.pendingRpcs) {
       clearTimeout(pending.timer);
@@ -262,6 +267,15 @@ export class VelocityBridgeManager {
           this.lastHeartbeatAt = Date.now();
 
           if (msg.type === 'bridge:rpc:result' && typeof msg.id === 'string') {
+            if (
+              !msg.ok &&
+              typeof msg.message === 'string' &&
+              msg.message.includes('Unsupported bridge action') &&
+              !this.incompatibleActionDetected
+            ) {
+              this.incompatibleActionDetected = true;
+              callbacks.onConnectionChanged();
+            }
             const pending = this.pendingRpcs.get(msg.id);
             if (pending) {
               clearTimeout(pending.timer);
