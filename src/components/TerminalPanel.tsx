@@ -231,7 +231,7 @@ export function TerminalPanel({
                 <span className="font-mono text-slate-800 dark:text-slate-300">{proxyName}</span>
                 {bridgeConnected
                   ? ' via Management Bridge — run any Velocity command.'
-                  : ' (pair Management Bridge under Server & Bridge to execute live Velocity console commands).'}
+                  : ' (open your Velocity server in Servers to pair Management Bridge and execute live Velocity console commands).'}
               </>
             )}
           </p>

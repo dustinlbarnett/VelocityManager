@@ -27,6 +27,7 @@ import {
 } from '../utils/serverConfig';
 
 interface ServerConfigPanelProps {
+  embedded?: boolean;
   node: BackendServer;
   onFetchFiles: (nodeId: string) => Promise<ServerConfigFilesResponse>;
   onFetchFile: (nodeId: string, file: string) => Promise<ServerConfigState>;
@@ -76,6 +77,7 @@ function boolVal(map: Record<string, string>, key: string, fallback = false): bo
 }
 
 export function ServerConfigPanel({
+  embedded = false,
   node,
   onFetchFiles,
   onFetchFile,
@@ -313,26 +315,28 @@ export function ServerConfigPanel({
   if (!bridgeConnected) {
     return (
       <div className="space-y-6">
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={onBackToServers}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Servers
-          </button>
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-              {node.name} — Server Config
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-              Inspect, edit, back up, and restore <span className="font-mono">server.properties</span>,{' '}
-              <span className="font-mono">bukkit.yml</span>, <span className="font-mono">spigot.yml</span>,{' '}
-              and Paper/Purpur configs remotely.
-            </p>
+        {!embedded && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={onBackToServers}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Servers
+            </button>
+            <div>
+              <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                {node.name} — Server Config
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                Inspect, edit, back up, and restore <span className="font-mono">server.properties</span>,{' '}
+                <span className="font-mono">bukkit.yml</span>, <span className="font-mono">spigot.yml</span>,{' '}
+                and Paper/Purpur configs remotely.
+              </p>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-8 text-center space-y-4">
           <div className="mx-auto w-11 h-11 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
@@ -349,14 +353,16 @@ export function ServerConfigPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={onBackToServers}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Servers
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onBackToServers}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Servers
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenNodeBridgeSetup(node.id)}
@@ -376,25 +382,29 @@ export function ServerConfigPanel({
       {/* Header & Primary Toolbar */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-2">
-          <button
-            type="button"
-            onClick={onBackToServers}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Servers
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onBackToServers}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Servers
+            </button>
+          )}
           <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-                {node.name} — Server Config
-              </h1>
-              {serverSoftware && (
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                  {serverSoftware}
-                </span>
-              )}
-            </div>
+            {!embedded && (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                  {node.name} — Server Config
+                </h1>
+                {serverSoftware && (
+                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    {serverSoftware}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-mono text-slate-900 dark:text-slate-200">{selectedPath}</span>
               <span aria-hidden="true">·</span>

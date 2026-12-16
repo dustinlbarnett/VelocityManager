@@ -606,7 +606,7 @@ export function HangarPluginsPanel({
             <span>
               {bridgeConnected
                 ? "Management Bridge connected — Hangar installs, toggles, updates, and uninstalls sync directly to Velocity's plugins directory. Restart Velocity to load or unload JAR changes."
-                : 'Management Bridge not connected — plugins are staged locally in /data/plugins. Pair the companion plugin under Server & Bridge to push JARs directly to Velocity.'}
+                : 'Management Bridge not connected — plugins are staged locally in /data/plugins. Open your Velocity server in Servers to pair the companion plugin and push JARs directly to Velocity.'}
             </span>
           </div>
 

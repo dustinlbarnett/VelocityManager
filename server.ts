@@ -1473,7 +1473,7 @@ async function bootstrap() {
       if (!result.ok || !result.data || typeof result.data.content !== 'string') {
         const rawErr = result.message || 'Unable to read velocity.toml from bridge';
         const friendlyErr = rawErr.includes('Unsupported bridge action')
-          ? `Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v${latestBridgePluginVersion}+) from Server & Bridge, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.`
+          ? `Your Velocity server is running an older VelocityManagerBridge plugin JAR. Download the updated plugin JAR / Bridge Kit (v${latestBridgePluginVersion}+) from your Velocity server details in the Servers tab, replace plugins/velocitymanager-bridge.jar on Velocity, and restart Velocity.`
           : rawErr;
         res.status(400).json({ error: friendlyErr });
         return;

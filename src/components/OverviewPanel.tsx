@@ -26,7 +26,9 @@ interface OverviewPanelProps {
   onPingNode: (id: string) => Promise<unknown>;
   onCheckAllUpdates: () => Promise<unknown>;
   onUpdatePlugin: (slug: string) => Promise<unknown>;
-  onNavigate: (tab: 'nodes' | 'players' | 'plugins' | 'config') => void;
+  onNavigate: (tab: 'nodes' | 'players' | 'plugins' | 'settings') => void;
+  onOpenVelocityDetail: (tab?: 'bridge' | 'toml') => void;
+  onOpenNodeDetail: (nodeId: string, tab?: 'bridge' | 'config') => void;
   onOpenAddVelocityWizard: () => void;
   onOpenAddMinecraftServer: () => void;
   onRevealBridgeToken: () => Promise<{ token: string; bridgeUrl: string }>;
@@ -61,6 +63,8 @@ export function OverviewPanel({
   onCheckAllUpdates,
   onUpdatePlugin,
   onNavigate,
+  onOpenVelocityDetail,
+  onOpenNodeDetail,
   onOpenAddVelocityWizard,
   onOpenAddMinecraftServer,
   onRevealBridgeToken,
@@ -164,7 +168,7 @@ export function OverviewPanel({
       setCopiedItem('url');
       window.setTimeout(() => setCopiedItem((prev) => (prev === 'url' ? null : prev)), 2000);
     } catch {
-      setCopyError('Clipboard unavailable — open Server & Bridge to copy manually.');
+      setCopyError('Clipboard unavailable — open your Velocity server under Servers to copy manually.');
     }
   };
 
@@ -361,10 +365,10 @@ export function OverviewPanel({
 
             <button
               type="button"
-              onClick={() => onNavigate('config')}
+              onClick={() => onOpenVelocityDetail('bridge')}
               className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Open Server &amp; Bridge →
+              Configure Velocity Bridge →
             </button>
           </div>
 
@@ -436,10 +440,10 @@ export function OverviewPanel({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('config')}
+            onClick={() => onOpenVelocityDetail('bridge')}
             className="text-xs font-medium text-rose-800 dark:text-rose-200 underline underline-offset-4 hover:text-rose-950 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Server &amp; Bridge
+            Velocity Settings
           </button>
         </div>
       )}
@@ -559,10 +563,10 @@ export function OverviewPanel({
             <span>Bridge Connections</span>
             <button
               type="button"
-              onClick={() => onNavigate('config')}
+              onClick={() => onNavigate('nodes')}
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
             >
-              Server &amp; Bridge
+              Configure Bridges
             </button>
           </div>
           <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
@@ -669,18 +673,24 @@ export function OverviewPanel({
               {proxyConfigured && (
               <tr className="bg-emerald-50/20 dark:bg-emerald-950/10 hover:bg-emerald-50/45 dark:hover:bg-emerald-950/20 transition-colors">
                 <td className="py-3.5 px-5 w-[260px] min-w-[260px] max-w-[260px]">
-                  <TruncatedText
-                    text={config.name}
-                    className="font-medium text-slate-900 dark:text-slate-100"
-                  />
-                  <TruncatedText
-                    text={
-                      lastProbeError
-                        ? lastProbeError
-                        : config.motd || config.version || 'Velocity Reverse Proxy'
-                    }
-                    className="text-xs text-slate-500"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => onOpenVelocityDetail('bridge')}
+                    className="w-full text-left cursor-pointer hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors group"
+                  >
+                    <TruncatedText
+                      text={config.name}
+                      className="font-medium text-slate-900 dark:text-slate-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline underline-offset-4"
+                    />
+                    <TruncatedText
+                      text={
+                        lastProbeError
+                          ? lastProbeError
+                          : config.motd || config.version || 'Velocity Reverse Proxy'
+                      }
+                      className="text-xs text-slate-500"
+                    />
+                  </button>
                 </td>
                 <td className="py-3.5 px-3">
                   <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
@@ -713,7 +723,7 @@ export function OverviewPanel({
                   {bridge.connected && bridge.updateAvailable ? (
                     <button
                       type="button"
-                      onClick={() => onNavigate('config')}
+                      onClick={() => onOpenVelocityDetail('bridge')}
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
                     >
                       <ArrowUpCircle className="w-3 h-3 shrink-0" />
@@ -751,14 +761,20 @@ export function OverviewPanel({
               {backends.map((node) => (
                 <tr key={node.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/25 transition-colors">
                   <td className="py-3.5 px-5 w-[260px] min-w-[260px] max-w-[260px]">
-                    <TruncatedText
-                      text={node.name}
-                      className="font-medium text-slate-900 dark:text-slate-100"
-                    />
-                    <TruncatedText
-                      text={node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
-                      className="text-xs text-slate-500"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => onOpenNodeDetail(node.id, 'bridge')}
+                      className="w-full text-left cursor-pointer transition-colors group"
+                    >
+                      <TruncatedText
+                        text={node.name}
+                        className="font-medium text-slate-900 dark:text-slate-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline underline-offset-4"
+                      />
+                      <TruncatedText
+                        text={node.lastError ? node.lastError : node.motd || node.version || 'No MOTD'}
+                        className="text-xs text-slate-500"
+                      />
+                    </button>
                   </td>
                   <td className="py-3.5 px-3">
                     <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -794,7 +810,7 @@ export function OverviewPanel({
                     {node.nodeBridge?.connected && node.nodeBridge.updateAvailable ? (
                       <button
                         type="button"
-                        onClick={() => onNavigate('nodes')}
+                        onClick={() => onOpenNodeDetail(node.id, 'bridge')}
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline font-mono tabular-nums mt-0.5 whitespace-nowrap cursor-pointer"
                       >
                         <ArrowUpCircle className="w-3 h-3 shrink-0" />
@@ -900,7 +916,7 @@ export function OverviewPanel({
                 subtitle={chartSubtitle}
                 emptyLabel={
                   !sqliteEnabled && selectedLatencyServer !== '__proxy__' && selectedLatencyServer !== 'all'
-                    ? 'Enable SQLite storage in Server & Bridge to view per-server latency history'
+                    ? 'Enable SQLite storage under Settings to view per-server latency history'
                     : 'No latency samples recorded in the selected window'
                 }
                 headerControls={
@@ -933,7 +949,7 @@ export function OverviewPanel({
                             disabled={disabledOpt}
                             title={
                               disabledOpt
-                                ? 'Enable SQLite storage in Server & Bridge for longer timeframes'
+                                ? 'Enable SQLite storage under Settings for longer timeframes'
                                 : opt.titleLabel
                             }
                             onClick={() => setSelectedRangeMinutes(opt.minutes)}
@@ -950,6 +966,16 @@ export function OverviewPanel({
                         );
                       })}
                     </div>
+
+                    {!sqliteEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('settings')}
+                        className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 dark:bg-[#0A0E17] border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-emerald-500/60 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Storage Settings
+                      </button>
+                    )}
                   </div>
                 }
               />
@@ -1198,7 +1224,7 @@ export function OverviewPanel({
                       ) : bridge.updateAvailable ? (
                         <button
                           type="button"
-                          onClick={() => onNavigate('config')}
+                          onClick={() => onOpenVelocityDetail('bridge')}
                           className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap cursor-pointer"
                         >
                           <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
@@ -1222,7 +1248,11 @@ export function OverviewPanel({
                       ) : outdatedNodeBridges.length > 0 ? (
                         <button
                           type="button"
-                          onClick={() => onNavigate('nodes')}
+                          onClick={() =>
+                            outdatedNodeBridges.length === 1
+                              ? onOpenNodeDetail(outdatedNodeBridges[0].id, 'bridge')
+                              : onNavigate('nodes')
+                          }
                           className="inline-flex items-center gap-1 font-mono tabular-nums font-medium text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap cursor-pointer"
                         >
                           <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />

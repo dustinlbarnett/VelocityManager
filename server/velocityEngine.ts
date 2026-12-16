@@ -1819,7 +1819,7 @@ export class VelocityTelemetryEngine {
     emit(
       'WARN',
       'VelocityBridge',
-      `Management Bridge is not connected. Pair VelocityManagerBridge under Server & Bridge to execute "${normalized}" on your Velocity server (or type "help").`
+      `Management Bridge is not connected. Open your Velocity server under Servers to pair VelocityManagerBridge before executing "${normalized}" on your Velocity server (or type "help").`
     );
     collectNewEventsAndLogs([]);
     return { outputLogs, incrementalMessages };

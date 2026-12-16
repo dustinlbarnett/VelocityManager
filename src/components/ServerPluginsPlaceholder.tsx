@@ -1,18 +1,16 @@
-import { ArrowRight, Link2, Package, Server } from 'lucide-react';
+import { ArrowRight, Package, Server } from 'lucide-react';
 import type { BackendServer } from '../types/velocity';
 
 interface ServerPluginsPlaceholderProps {
   backends: BackendServer[];
   onSwitchToVelocityPlugins: () => void;
   onNavigateToServers: () => void;
-  onNavigateToBridgeSettings: () => void;
 }
 
 export function ServerPluginsPlaceholder({
   backends,
   onSwitchToVelocityPlugins,
   onNavigateToServers,
-  onNavigateToBridgeSettings,
 }: ServerPluginsPlaceholderProps) {
   const connectedCount = backends.filter((b) => b.nodeBridge?.connected).length;
 
@@ -71,16 +69,7 @@ export function ServerPluginsPlaceholder({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Server className="w-3.5 h-3.5" />
-            View Servers ({backends.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={onNavigateToBridgeSettings}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            Server &amp; Bridge Settings
+            View Servers &amp; Bridges ({backends.length})
           </button>
         </div>
       </div>

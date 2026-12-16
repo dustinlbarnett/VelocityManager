@@ -9,7 +9,7 @@ import {
   Package,
   RefreshCw,
   Server,
-  Sliders,
+  Settings,
   Sun,
   Terminal,
   Users,
@@ -21,6 +21,8 @@ import { useTheme } from './hooks/useTheme';
 import { SetupWizard } from './components/SetupWizard';
 import { LoginScreen } from './components/LoginScreen';
 import { AddVelocityWizardModal } from './components/AddVelocityWizardModal';
+import type { VelocityDetailTab } from './components/VelocityServerDetailPanel';
+import type { MinecraftDetailTab } from './components/MinecraftServerDetailPanel';
 import { APP_VERSION, formatVersionDisplay, isBetaVersion } from './utils/appVersion';
 
 const OverviewPanel = lazy(() =>
@@ -40,11 +42,11 @@ const ServerPluginsPlaceholder = lazy(() =>
     default: m.ServerPluginsPlaceholder,
   }))
 );
-const ProxyConfigPanel = lazy(() =>
-  import('./components/ProxyConfigPanel').then((m) => ({ default: m.ProxyConfigPanel }))
-);
 const TerminalPanel = lazy(() =>
   import('./components/TerminalPanel').then((m) => ({ default: m.TerminalPanel }))
+);
+const SettingsPanel = lazy(() =>
+  import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel }))
 );
 
 function PanelLoadingFallback() {
@@ -63,7 +65,7 @@ function PanelLoadingFallback() {
   );
 }
 
-type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'config';
+type NavTab = 'overview' | 'nodes' | 'players' | 'plugins' | 'terminal' | 'settings';
 type PluginsSubTab = 'velocity' | 'servers';
 
 export default function App() {
@@ -185,9 +187,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [pluginsSubTab, setPluginsSubTab] = useState<PluginsSubTab>('velocity');
   const [pluginsMenuOpen, setPluginsMenuOpen] = useState(false);
-  const [velocityConfigOpen, setVelocityConfigOpen] = useState(false);
-  const [serverConfigNodeId, setServerConfigNodeId] = useState<string | null>(null);
-  const [pairingNodeId, setPairingNodeId] = useState<string | null>(null);
+  const [velocityDetailTab, setVelocityDetailTab] = useState<VelocityDetailTab | null>(null);
+  const [selectedNodeView, setSelectedNodeView] = useState<{
+    nodeId: string;
+    tab: MinecraftDetailTab;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [probingNow, setProbingNow] = useState(false);
   const [addVelocityWizardOpen, setAddVelocityWizardOpen] = useState(false);
@@ -270,16 +274,22 @@ export default function App() {
     { id: 'players', label: 'Players', Icon: Users, count: state?.metrics.onlinePlayers },
     { id: 'plugins', label: 'Plugins', Icon: Package, count: state?.plugins.length },
     { id: 'terminal', label: 'Console', Icon: Terminal, count: state?.logs.length },
-    { id: 'config', label: 'Server & Bridge', Icon: Sliders },
+    { id: 'settings', label: 'Settings', Icon: Settings },
   ];
 
   const activeLabel = (() => {
-    if (activeTab === 'nodes' && velocityConfigOpen) {
-      return 'Servers / Velocity Config';
+    if (activeTab === 'nodes' && velocityDetailTab !== null) {
+      const proxyLabel = state?.config.name || 'Velocity';
+      return velocityDetailTab === 'toml'
+        ? `Servers / ${proxyLabel} / velocity.toml`
+        : `Servers / ${proxyLabel}`;
     }
-    if (activeTab === 'nodes' && serverConfigNodeId) {
-      const target = state?.backends.find((b) => b.id === serverConfigNodeId);
-      return target ? `Servers / ${target.name} Config` : 'Servers / Server Config';
+    if (activeTab === 'nodes' && selectedNodeView) {
+      const target = state?.backends.find((b) => b.id === selectedNodeView.nodeId);
+      const nodeLabel = target?.name ?? 'Server';
+      return selectedNodeView.tab === 'config'
+        ? `Servers / ${nodeLabel} / Config Files`
+        : `Servers / ${nodeLabel}`;
     }
     if (activeTab === 'plugins') {
       return pluginsSubTab === 'velocity'
@@ -288,6 +298,20 @@ export default function App() {
     }
     return navItems.find((n) => n.id === activeTab)?.label ?? 'Overview';
   })();
+
+  const openVelocityDetail = (tab: VelocityDetailTab = 'bridge') => {
+    setSelectedNodeView(null);
+    setVelocityDetailTab(tab);
+    setActiveTab('nodes');
+    setMobileMenuOpen(false);
+  };
+
+  const openNodeDetail = (nodeId: string, tab: MinecraftDetailTab = 'bridge') => {
+    setVelocityDetailTab(null);
+    setSelectedNodeView({ nodeId, tab });
+    setActiveTab('nodes');
+    setMobileMenuOpen(false);
+  };
 
   const selectTab = (tab: NavTab) => {
     if (tab === 'plugins') {
@@ -302,8 +326,8 @@ export default function App() {
     }
 
     if (tab === 'nodes') {
-      setVelocityConfigOpen(false);
-      setServerConfigNodeId(null);
+      setVelocityDetailTab(null);
+      setSelectedNodeView(null);
     }
 
     setActiveTab(tab);
@@ -593,159 +617,147 @@ export default function App() {
             <Suspense fallback={<PanelLoadingFallback />}>
               {activeTab === 'overview' ? (
                 <OverviewPanel
-              state={state}
-              onProbeProxy={probeNow}
-              onPingNode={pingBackendNode}
-              onCheckAllUpdates={checkAllUpdates}
-              onUpdatePlugin={updatePlugin}
-              onNavigate={(tab) => {
-                if (tab === 'plugins') {
-                  setPluginsMenuOpen(true);
-                }
-                if (tab === 'nodes') {
-                  setVelocityConfigOpen(false);
-                  setServerConfigNodeId(null);
-                }
-                setActiveTab(tab);
-              }}
-              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
-              onOpenAddMinecraftServer={() => {
-                setVelocityConfigOpen(false);
-                setServerConfigNodeId(null);
-                setOpenAddServerTrigger((n) => n + 1);
-                setActiveTab('nodes');
-              }}
-              onRevealBridgeToken={revealBridgeToken}
-              onDownloadBridgeAsset={downloadBridgeAsset}
-              onFetchLatencyHistory={fetchLatencyHistory}
-            />
-          ) : activeTab === 'nodes' ? (
-            <BackendNodesPanel
-              proxyConfigured={state.proxyConfigured}
-              proxyConfig={state.config}
-              proxyStatus={state.status}
-              proxyMetrics={state.metrics}
-              proxyLastProbeError={state.lastProbeError}
-              bridge={state.bridge}
-              backends={state.backends}
-              nodeBridgeUrl={state.nodeBridgeUrl}
-              hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
-              latestNodeBridgeVersion={state.latestNodeBridgeVersion}
-              initialPairingNodeId={pairingNodeId}
-              openAddServerTrigger={openAddServerTrigger}
-              velocityConfigOpen={velocityConfigOpen}
-              serverConfigNodeId={serverConfigNodeId}
-              onSetVelocityConfigOpen={setVelocityConfigOpen}
-              onSetServerConfigNodeId={setServerConfigNodeId}
-              onClearInitialPairingNode={() => setPairingNodeId(null)}
-              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
-              onTestConnection={testServerConnection}
-              onProbeProxy={probeNow}
-              onNavigateToBridge={() => setActiveTab('config')}
-              onFetchToml={fetchVelocityToml}
-              onSaveToml={saveVelocityToml}
-              onRestoreToml={restoreVelocityToml}
-              onFetchNodeConfigFiles={fetchNodeConfigFiles}
-              onFetchNodeConfigFile={fetchNodeConfigFile}
-              onSaveNodeConfigFile={saveNodeConfigFile}
-              onRestoreNodeConfigFile={restoreNodeConfigFile}
-              onAddNode={addBackendNode}
-              onPingNode={pingBackendNode}
-              onRemoveNode={removeBackendNode}
-              onRevealNodeToken={revealNodeBridgeToken}
-              onRotateNodeToken={rotateNodeBridgeToken}
-              onDownloadNodeBridgeAsset={downloadNodeBridgeAsset}
-            />
-          ) : activeTab === 'players' ? (
-            <PlayersPanel
-              players={state.players}
-              backends={state.backends}
-              bridgeConnected={state.bridge.connected}
-              onKickPlayer={kickPlayer}
-              onSendPlayer={sendPlayer}
-              onNavigateToBridge={() => setActiveTab('config')}
-            />
-          ) : activeTab === 'plugins' ? (
-            pluginsSubTab === 'velocity' ? (
-              <HangarPluginsPanel
-                authToken={authToken}
-                onUnauthorized={handleUnauthorized}
-                installedPlugins={state.plugins}
-                pendingPluginRemovals={state.pendingPluginRemovals}
-                proxyName={state.config.name}
-                onlinePlayersCount={state.metrics.onlinePlayers}
-                bridgeConnected={state.bridge.connected}
-                remotePlugins={state.bridge.remotePlugins}
-                onInstallPlugin={installPlugin}
-                onTogglePlugin={togglePlugin}
-                onUpdatePlugin={updatePlugin}
-                onCheckUpdates={checkPluginUpdates}
-                onUninstallPlugin={uninstallPlugin}
-                onShutdownProxy={shutdownProxy}
-              />
-            ) : (
-              <ServerPluginsPlaceholder
-                backends={state.backends}
-                onSwitchToVelocityPlugins={() => selectPluginsSubTab('velocity')}
-                onNavigateToServers={() => selectTab('nodes')}
-                onNavigateToBridgeSettings={() => selectTab('config')}
-              />
-            )
-          ) : activeTab === 'terminal' ? (
-            <TerminalPanel
-              logs={state.logs}
-              nodeLogs={state.nodeLogs}
-              backends={state.backends}
-              status={state.status}
-              proxyName={state.config.name}
-              bridgeConnected={state.bridge.connected}
-              onRunCommand={sendConsoleCommand}
-              onClearLogs={clearConsoleLogs}
-              onRunNodeCommand={sendNodeConsoleCommand}
-              onClearNodeLogs={clearNodeConsoleLogs}
-              onOpenNodePairing={(nodeId) => {
-                setVelocityConfigOpen(false);
-                setServerConfigNodeId(null);
-                setPairingNodeId(nodeId);
-                setActiveTab('nodes');
-              }}
-            />
-          ) : (
-            <ProxyConfigPanel
-              appVersion={resolvedAppVersion}
-              proxyConfigured={state.proxyConfigured}
-              config={state.config}
-              status={state.status}
-              bridge={state.bridge}
-              backends={state.backends}
-              nodeBridgeUrl={state.nodeBridgeUrl}
-              hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
-              latestNodeBridgeVersion={state.latestNodeBridgeVersion}
-              telemetryStorage={state.telemetryStorage}
-              onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
-              onUpdateConfig={updateProxyConfig}
-              onProbeNow={probeNow}
-              onSetMonitoringPaused={setMonitoringPaused}
-              onDownloadBackup={downloadConfigBackup}
-              onRestoreBackup={restoreConfigBackup}
-              onReloadProxy={reloadProxy}
-              onShutdownProxy={shutdownProxy}
-              onRevealBridgeToken={revealBridgeToken}
-              onRotateBridgeToken={rotateBridgeToken}
-              onDownloadBridgeAsset={downloadBridgeAsset}
-              onDownloadNodeBridgeAsset={downloadNodeBridgeAsset}
-              onOpenNodeSetupInServers={(nodeId) => {
-                setVelocityConfigOpen(false);
-                setServerConfigNodeId(null);
-                if (nodeId) {
-                  setPairingNodeId(nodeId);
-                }
-                setActiveTab('nodes');
-              }}
-              onFetchSqliteStats={fetchSqliteStorageStats}
-              onUpdateSqliteStorage={updateSqliteStorageConfig}
-              onClearSqliteHistory={clearSqliteLatencyHistory}
-            />
+                  state={state}
+                  onProbeProxy={probeNow}
+                  onPingNode={pingBackendNode}
+                  onCheckAllUpdates={checkAllUpdates}
+                  onUpdatePlugin={updatePlugin}
+                  onNavigate={(tab) => {
+                    if (tab === 'plugins') {
+                      setPluginsMenuOpen(true);
+                    }
+                    if (tab === 'nodes') {
+                      setVelocityDetailTab(null);
+                      setSelectedNodeView(null);
+                    }
+                    setActiveTab(tab);
+                  }}
+                  onOpenVelocityDetail={(tab) => openVelocityDetail(tab)}
+                  onOpenNodeDetail={(nodeId, tab) => openNodeDetail(nodeId, tab)}
+                  onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
+                  onOpenAddMinecraftServer={() => {
+                    setVelocityDetailTab(null);
+                    setSelectedNodeView(null);
+                    setOpenAddServerTrigger((n) => n + 1);
+                    setActiveTab('nodes');
+                  }}
+                  onRevealBridgeToken={revealBridgeToken}
+                  onDownloadBridgeAsset={downloadBridgeAsset}
+                  onFetchLatencyHistory={fetchLatencyHistory}
+                />
+              ) : activeTab === 'nodes' ? (
+                <BackendNodesPanel
+                  proxyConfigured={state.proxyConfigured}
+                  proxyConfig={state.config}
+                  proxyStatus={state.status}
+                  proxyMetrics={state.metrics}
+                  proxyUptimeSeconds={state.uptimeSeconds}
+                  proxyLastProbeError={state.lastProbeError}
+                  bridge={state.bridge}
+                  backends={state.backends}
+                  nodeBridgeUrl={state.nodeBridgeUrl}
+                  hasPrebuiltNodeJar={state.hasPrebuiltNodeJar}
+                  latestNodeBridgeVersion={state.latestNodeBridgeVersion}
+                  openAddServerTrigger={openAddServerTrigger}
+                  velocityDetailTab={velocityDetailTab}
+                  selectedNodeView={selectedNodeView}
+                  onSetVelocityDetailTab={(tab) => {
+                    setSelectedNodeView(null);
+                    setVelocityDetailTab(tab);
+                  }}
+                  onSetSelectedNodeView={(view) => {
+                    setVelocityDetailTab(null);
+                    setSelectedNodeView(view);
+                  }}
+                  onOpenAddVelocityWizard={() => setAddVelocityWizardOpen(true)}
+                  onTestConnection={testServerConnection}
+                  onUpdateProxyConfig={updateProxyConfig}
+                  onProbeProxy={probeNow}
+                  onSetMonitoringPaused={setMonitoringPaused}
+                  onReloadProxy={reloadProxy}
+                  onShutdownProxy={shutdownProxy}
+                  onRevealBridgeToken={revealBridgeToken}
+                  onRotateBridgeToken={rotateBridgeToken}
+                  onDownloadBridgeAsset={downloadBridgeAsset}
+                  onFetchToml={fetchVelocityToml}
+                  onSaveToml={saveVelocityToml}
+                  onRestoreToml={restoreVelocityToml}
+                  onFetchNodeConfigFiles={fetchNodeConfigFiles}
+                  onFetchNodeConfigFile={fetchNodeConfigFile}
+                  onSaveNodeConfigFile={saveNodeConfigFile}
+                  onRestoreNodeConfigFile={restoreNodeConfigFile}
+                  onAddNode={addBackendNode}
+                  onPingNode={pingBackendNode}
+                  onRemoveNode={removeBackendNode}
+                  onRevealNodeToken={revealNodeBridgeToken}
+                  onRotateNodeToken={rotateNodeBridgeToken}
+                  onDownloadNodeBridgeAsset={downloadNodeBridgeAsset}
+                />
+              ) : activeTab === 'players' ? (
+                <PlayersPanel
+                  players={state.players}
+                  backends={state.backends}
+                  bridgeConnected={state.bridge.connected}
+                  onKickPlayer={kickPlayer}
+                  onSendPlayer={sendPlayer}
+                  onNavigateToBridge={() => openVelocityDetail('bridge')}
+                />
+              ) : activeTab === 'plugins' ? (
+                pluginsSubTab === 'velocity' ? (
+                  <HangarPluginsPanel
+                    authToken={authToken}
+                    onUnauthorized={handleUnauthorized}
+                    installedPlugins={state.plugins}
+                    pendingPluginRemovals={state.pendingPluginRemovals}
+                    proxyName={state.config.name}
+                    onlinePlayersCount={state.metrics.onlinePlayers}
+                    bridgeConnected={state.bridge.connected}
+                    remotePlugins={state.bridge.remotePlugins}
+                    onInstallPlugin={installPlugin}
+                    onTogglePlugin={togglePlugin}
+                    onUpdatePlugin={updatePlugin}
+                    onCheckUpdates={checkPluginUpdates}
+                    onUninstallPlugin={uninstallPlugin}
+                    onShutdownProxy={shutdownProxy}
+                  />
+                ) : (
+                  <ServerPluginsPlaceholder
+                    backends={state.backends}
+                    onSwitchToVelocityPlugins={() => selectPluginsSubTab('velocity')}
+                    onNavigateToServers={() => selectTab('nodes')}
+                  />
+                )
+              ) : activeTab === 'settings' ? (
+                <SettingsPanel
+                  appVersion={resolvedAppVersion}
+                  proxyConfigured={state.proxyConfigured}
+                  backendsCount={state.backends.length}
+                  proxyStatus={state.status}
+                  bridge={state.bridge}
+                  latestNodeBridgeVersion={state.latestNodeBridgeVersion}
+                  telemetryStorage={state.telemetryStorage}
+                  onProbeNow={probeNow}
+                  onSetMonitoringPaused={setMonitoringPaused}
+                  onDownloadBackup={downloadConfigBackup}
+                  onRestoreBackup={restoreConfigBackup}
+                  onFetchSqliteStats={fetchSqliteStorageStats}
+                  onUpdateSqliteStorage={updateSqliteStorageConfig}
+                  onClearSqliteHistory={clearSqliteLatencyHistory}
+                />
+              ) : (
+                <TerminalPanel
+                  logs={state.logs}
+                  nodeLogs={state.nodeLogs}
+                  backends={state.backends}
+                  status={state.status}
+                  proxyName={state.config.name}
+                  bridgeConnected={state.bridge.connected}
+                  onRunCommand={sendConsoleCommand}
+                  onClearLogs={clearConsoleLogs}
+                  onRunNodeCommand={sendNodeConsoleCommand}
+                  onClearNodeLogs={clearNodeConsoleLogs}
+                  onOpenNodePairing={(nodeId) => openNodeDetail(nodeId, 'bridge')}
+                />
               )}
             </Suspense>
           )}
