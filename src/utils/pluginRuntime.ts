@@ -86,7 +86,8 @@ export function findMatchingRemotePlugin(
 export function evaluatePluginRuntimeStatus(
   plugin: InstalledPlugin,
   bridgeConnected: boolean,
-  remotePlugins: BridgeRemotePlugin[]
+  remotePlugins: BridgeRemotePlugin[],
+  targetName = 'Velocity'
 ): PluginRuntimeStatus {
   if (!bridgeConnected) {
     return {
@@ -101,7 +102,7 @@ export function evaluatePluginRuntimeStatus(
   const matched = findMatchingRemotePlugin(plugin, remotePlugins);
   const runningVersion = matched?.version && matched.version !== 'unknown' ? matched.version : null;
 
-  // Explicit server-tracked pending actions take precedence if the proxy hasn't restarted yet
+  // Explicit server-tracked pending actions take precedence if the server hasn't restarted yet
   if (plugin.pendingAction === 'disable') {
     return {
       state: 'pending-disable',
@@ -110,7 +111,7 @@ export function evaluatePluginRuntimeStatus(
       runningVersion,
       label: runningVersion
         ? `Disabled on disk · Still running v${runningVersion}`
-        : 'Disabled on disk · Restart Velocity to apply',
+        : `Disabled on disk · Restart ${targetName} to apply`,
     };
   }
 
@@ -123,7 +124,7 @@ export function evaluatePluginRuntimeStatus(
       runningVersion: prevVer,
       label: prevVer
         ? `Pending update · Running v${prevVer}`
-        : 'Update staged · Restart Velocity to apply',
+        : `Update staged · Restart ${targetName} to apply`,
     };
   }
 
@@ -135,8 +136,8 @@ export function evaluatePluginRuntimeStatus(
       runningVersion,
       label:
         plugin.pendingAction === 'enable'
-          ? 'Enabled on disk · Restart Velocity to load'
-          : 'Installed · Restart Velocity to apply',
+          ? `Enabled on disk · Restart ${targetName} to load`
+          : `Installed · Restart ${targetName} to apply`,
     };
   }
 
@@ -150,7 +151,7 @@ export function evaluatePluginRuntimeStatus(
         runningVersion,
         label: runningVersion
           ? `Disabled on disk · Still running v${runningVersion}`
-          : 'Disabled on disk · Restart Velocity to unload',
+          : `Disabled on disk · Restart ${targetName} to unload`,
       };
     }
     return {
@@ -168,7 +169,7 @@ export function evaluatePluginRuntimeStatus(
       needsRestart: true,
       matchedRemote: null,
       runningVersion: null,
-      label: 'Not yet loaded · Restart Velocity to apply',
+      label: `Not yet loaded · Restart ${targetName} to apply`,
     };
   }
 

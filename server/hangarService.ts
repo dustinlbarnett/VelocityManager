@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type {
+  HangarPlatform,
   HangarProjectSummary,
   HangarVersionInfo,
   InstalledPlugin,
@@ -26,11 +27,17 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PLUGINS_DIR = path.resolve(DATA_DIR, 'plugins');
 const MANIFEST_PATH = path.resolve(DATA_DIR, 'plugins-manifest.json');
-const MAX_PLUGIN_JAR_BYTES = 64 * 1024 * 1024; // 64 MB safety cap (Geyser-Velocity is ~48 MiB)
+const NODE_PLUGINS_DIR = path.resolve(DATA_DIR, 'node-plugins');
+const MAX_PLUGIN_JAR_BYTES = 64 * 1024 * 1024; // 64 MB safety cap (Geyser is ~48 MiB)
 
 const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const SAFE_NODE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const HANGAR_READ_CACHE_TTL_MS = 60_000;
 const HANGAR_READ_CACHE_MAX_ENTRIES = 100;
+
+export interface PluginStorageScope {
+  nodeId?: string;
+}
 
 interface TtlCacheEntry<T> {
   expiresAt: number;
@@ -48,6 +55,37 @@ const hangarSearchInFlight = new Map<
 const hangarProjectCache = new Map<string, TtlCacheEntry<HangarProjectSummary>>();
 const hangarVersionsCache = new Map<string, TtlCacheEntry<HangarVersionInfo[]>>();
 const hangarVersionsInFlight = new Map<string, Promise<HangarVersionInfo[]>>();
+
+function resolvePlatform(raw?: string): HangarPlatform {
+  return typeof raw === 'string' && raw.trim().toUpperCase() === 'PAPER' ? 'PAPER' : 'VELOCITY';
+}
+
+function assertValidNodeId(nodeId: string): string {
+  const trimmed = nodeId.trim();
+  if (!SAFE_NODE_ID_RE.test(trimmed)) {
+    throw new Error('Invalid server node ID');
+  }
+  return trimmed;
+}
+
+function resolveScopePaths(scope?: PluginStorageScope): {
+  pluginsDir: string;
+  manifestPath: string;
+} {
+  if (!scope?.nodeId) {
+    return { pluginsDir: PLUGINS_DIR, manifestPath: MANIFEST_PATH };
+  }
+  const safeNodeId = assertValidNodeId(scope.nodeId);
+  const pluginsDir = path.resolve(NODE_PLUGINS_DIR, safeNodeId);
+  const manifestPath = path.resolve(NODE_PLUGINS_DIR, `${safeNodeId}-manifest.json`);
+  if (
+    !pluginsDir.startsWith(NODE_PLUGINS_DIR + path.sep) ||
+    !manifestPath.startsWith(NODE_PLUGINS_DIR + path.sep)
+  ) {
+    throw new Error('Node plugin storage path escapes confined directory');
+  }
+  return { pluginsDir, manifestPath };
+}
 
 function readTtlCache<T>(cache: Map<string, TtlCacheEntry<T>>, key: string): T | undefined {
   const entry = cache.get(key);
@@ -77,13 +115,13 @@ function assertValidSlug(slug: string): string {
   return trimmed;
 }
 
-function confinePluginPath(fileName: string): string {
+function confinePluginPath(fileName: string, pluginsDir = PLUGINS_DIR): string {
   const cleanName = path.basename(fileName).replace(/[^a-zA-Z0-9._+-]/g, '_');
   if (!cleanName || cleanName === '.' || cleanName === '..') {
     throw new Error('Invalid plugin filename');
   }
-  const resolved = path.resolve(PLUGINS_DIR, cleanName);
-  if (!resolved.startsWith(PLUGINS_DIR + path.sep)) {
+  const resolved = path.resolve(pluginsDir, cleanName);
+  if (!resolved.startsWith(pluginsDir + path.sep)) {
     throw new Error('Plugin path escapes confined directory');
   }
   return resolved;
@@ -191,14 +229,15 @@ function extractJarFileNameFromHeaders(res: Response, fallback: string): string 
   return fallback;
 }
 
-async function ensureDirs(): Promise<void> {
-  await fs.mkdir(PLUGINS_DIR, { recursive: true });
+async function ensureDirs(pluginsDir = PLUGINS_DIR): Promise<void> {
+  await fs.mkdir(pluginsDir, { recursive: true });
 }
 
-async function readManifest(): Promise<InstalledPlugin[]> {
-  await ensureDirs();
+async function readManifest(scope?: PluginStorageScope): Promise<InstalledPlugin[]> {
+  const { pluginsDir, manifestPath } = resolveScopePaths(scope);
+  await ensureDirs(pluginsDir);
   try {
-    const raw = await fs.readFile(MANIFEST_PATH, 'utf8');
+    const raw = await fs.readFile(manifestPath, 'utf8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -206,20 +245,51 @@ async function readManifest(): Promise<InstalledPlugin[]> {
   }
 }
 
-async function writeManifest(plugins: InstalledPlugin[]): Promise<void> {
-  await ensureDirs();
-  await fs.writeFile(MANIFEST_PATH, JSON.stringify(plugins, null, 2), 'utf8');
+async function writeManifest(plugins: InstalledPlugin[], scope?: PluginStorageScope): Promise<void> {
+  const { pluginsDir, manifestPath } = resolveScopePaths(scope);
+  await ensureDirs(pluginsDir);
+  await fs.writeFile(manifestPath, JSON.stringify(plugins, null, 2), 'utf8');
+}
+
+export async function getAllNodePluginManifests(
+  allowedNodeIds?: string[]
+): Promise<Record<string, InstalledPlugin[]>> {
+  const result: Record<string, InstalledPlugin[]> = {};
+  let entries: string[];
+  try {
+    entries = await fs.readdir(NODE_PLUGINS_DIR);
+  } catch {
+    return result;
+  }
+
+  const allowedSet = allowedNodeIds ? new Set(allowedNodeIds) : null;
+  for (const entry of entries) {
+    if (!entry.endsWith('-manifest.json')) continue;
+    const nodeId = entry.slice(0, -'-manifest.json'.length);
+    if (!SAFE_NODE_ID_RE.test(nodeId)) continue;
+    if (allowedSet && !allowedSet.has(nodeId)) continue;
+    result[nodeId] = await readManifest({ nodeId }).catch(() => []);
+  }
+  return result;
+}
+
+export async function deleteNodePluginsStorage(nodeId: string): Promise<void> {
+  const { pluginsDir, manifestPath } = resolveScopePaths({ nodeId });
+  await fs.rm(pluginsDir, { recursive: true, force: true }).catch(() => undefined);
+  await fs.unlink(manifestPath).catch(() => undefined);
 }
 
 export async function searchHangarProjects(params: {
   q?: string;
   sort?: string;
   category?: string;
+  platform?: HangarPlatform | string;
   limit?: number;
   offset?: number;
 }): Promise<{ total: number; projects: HangarProjectSummary[] }> {
+  const platform = resolvePlatform(params.platform);
   const url = new URL(`${HANGAR_API_BASE}/projects`);
-  url.searchParams.set('platform', 'VELOCITY');
+  url.searchParams.set('platform', platform);
   url.searchParams.set('limit', String(Math.min(Math.max(params.limit ?? 18, 1), 50)));
   url.searchParams.set('offset', String(Math.max(params.offset ?? 0, 0)));
 
@@ -275,7 +345,7 @@ export async function searchHangarProjects(params: {
         stats?: { downloads?: number; recentDownloads?: number; stars?: number };
         lastUpdated?: string;
         avatarUrl?: string;
-        supportedPlatforms?: { VELOCITY?: string[] };
+        supportedPlatforms?: Partial<Record<HangarPlatform, string[]>>;
         settings?: { tags?: string[] };
       }>;
     };
@@ -292,7 +362,7 @@ export async function searchHangarProjects(params: {
       stars: item.stats?.stars ?? 0,
       lastUpdated: item.lastUpdated || new Date().toISOString(),
       avatarUrl: item.avatarUrl || null,
-      supportedVelocityVersions: item.supportedPlatforms?.VELOCITY || [],
+      supportedVelocityVersions: item.supportedPlatforms?.[platform] || [],
       tags: item.settings?.tags || [],
     }));
 
@@ -312,10 +382,11 @@ export async function searchHangarProjects(params: {
 
 export async function getHangarProjectDetails(
   slug: string,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; platform?: HangarPlatform | string }
 ): Promise<HangarProjectSummary> {
   const safeSlug = assertValidSlug(slug);
-  const cacheKey = safeSlug.toLowerCase();
+  const platform = resolvePlatform(options?.platform);
+  const cacheKey = `${platform}:${safeSlug.toLowerCase()}`;
   if (!options?.bypassCache) {
     const cached = readTtlCache(hangarProjectCache, cacheKey);
     if (cached) return cached;
@@ -342,7 +413,7 @@ export async function getHangarProjectDetails(
     stats?: { downloads?: number; recentDownloads?: number; stars?: number };
     lastUpdated?: string;
     avatarUrl?: string;
-    supportedPlatforms?: { VELOCITY?: string[] };
+    supportedPlatforms?: Partial<Record<HangarPlatform, string[]>>;
     settings?: { tags?: string[] };
   };
 
@@ -358,22 +429,29 @@ export async function getHangarProjectDetails(
     stars: item.stats?.stars ?? 0,
     lastUpdated: item.lastUpdated || new Date().toISOString(),
     avatarUrl: item.avatarUrl || null,
-    supportedVelocityVersions: item.supportedPlatforms?.VELOCITY || [],
+    supportedVelocityVersions: item.supportedPlatforms?.[platform] || [],
     tags: item.settings?.tags || [],
   };
   writeTtlCache(hangarProjectCache, cacheKey, summary);
   return summary;
 }
 
+interface HangarDownloadEntry {
+  fileInfo?: { name?: string; sizeBytes?: number; sha256Hash?: string };
+  downloadUrl?: string | null;
+  externalUrl?: string | null;
+}
+
 export async function getHangarProjectVersions(
   slug: string,
   limit = 12,
-  options?: { bypassCache?: boolean; channel?: string }
+  options?: { bypassCache?: boolean; channel?: string; platform?: HangarPlatform | string }
 ): Promise<HangarVersionInfo[]> {
   const safeSlug = assertValidSlug(slug);
+  const platform = resolvePlatform(options?.platform);
   const clampedLimit = Math.min(Math.max(limit, 1), 25);
   const channel = options?.channel?.trim() ? options.channel.trim().slice(0, 40) : '';
-  const cacheKey = `${safeSlug.toLowerCase()}:${clampedLimit}:${channel.toLowerCase() || '*'}`;
+  const cacheKey = `${platform}:${safeSlug.toLowerCase()}:${clampedLimit}:${channel.toLowerCase() || '*'}`;
 
   if (!options?.bypassCache) {
     const cached = readTtlCache(hangarVersionsCache, cacheKey);
@@ -383,7 +461,7 @@ export async function getHangarProjectVersions(
   }
 
   const urlObj = new URL(`${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions`);
-  urlObj.searchParams.set('platform', 'VELOCITY');
+  urlObj.searchParams.set('platform', platform);
   urlObj.searchParams.set('limit', String(clampedLimit));
   if (channel) {
     urlObj.searchParams.set('channel', channel);
@@ -411,21 +489,15 @@ export async function getHangarProjectVersions(
         description?: string;
         author?: string;
         channel?: { name?: string; color?: string };
-        downloads?: {
-          VELOCITY?: {
-            fileInfo?: { name?: string; sizeBytes?: number; sha256Hash?: string };
-            downloadUrl?: string | null;
-            externalUrl?: string | null;
-          };
-        };
-        pluginDependencies?: {
-          VELOCITY?: Array<{ name: string; required?: boolean }>;
-        };
+        downloads?: Partial<Record<HangarPlatform, HangarDownloadEntry>>;
+        pluginDependencies?: Partial<
+          Record<HangarPlatform, Array<{ name: string; required?: boolean }>>
+        >;
       }>;
     };
 
     const versions = (data.result || []).map((v) => {
-      const velDl = v.downloads?.VELOCITY;
+      const dl = v.downloads?.[platform];
       return {
         id: v.id,
         name: v.name,
@@ -434,12 +506,12 @@ export async function getHangarProjectVersions(
         author: v.author || 'Unknown',
         channelName: v.channel?.name || 'Release',
         channelColor: v.channel?.color || '#10b981',
-        fileName: velDl?.fileInfo?.name || null,
-        sizeBytes: velDl?.fileInfo?.sizeBytes ?? null,
-        sha256Hash: velDl?.fileInfo?.sha256Hash || null,
-        downloadUrl: velDl?.downloadUrl || null,
-        externalUrl: velDl?.externalUrl || null,
-        dependencies: (v.pluginDependencies?.VELOCITY || []).map((d) => ({
+        fileName: dl?.fileInfo?.name || null,
+        sizeBytes: dl?.fileInfo?.sizeBytes ?? null,
+        sha256Hash: dl?.fileInfo?.sha256Hash || null,
+        downloadUrl: dl?.downloadUrl || null,
+        externalUrl: dl?.externalUrl || null,
+        dependencies: (v.pluginDependencies?.[platform] || []).map((d) => ({
           name: d.name,
           required: Boolean(d.required),
         })),
@@ -458,9 +530,7 @@ export async function getHangarProjectVersions(
 }
 
 function pickBestInstallableVersion(versions: HangarVersionInfo[]): HangarVersionInfo | undefined {
-  return (
-    versions.find((v) => Boolean(v.downloadUrl || v.externalUrl)) || versions[0]
-  );
+  return versions.find((v) => Boolean(v.downloadUrl || v.externalUrl)) || versions[0];
 }
 
 function normalizeComparableVersion(version: string | null | undefined): string {
@@ -470,7 +540,7 @@ function normalizeComparableVersion(version: string | null | undefined): string 
 export async function getHangarProjectVersionsWithReleases(
   slug: string,
   limit = 15,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; platform?: HangarPlatform | string }
 ): Promise<HangarVersionInfo[]> {
   const [recentVersions, releaseVersions] = await Promise.all([
     getHangarProjectVersions(slug, limit, options),
@@ -493,12 +563,13 @@ export async function getHangarProjectVersionsWithReleases(
 export async function resolveTargetLatestVersion(
   slug: string,
   installedChannel?: string | null,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; platform?: HangarPlatform | string }
 ): Promise<{
   latest: HangarVersionInfo | undefined;
   targetChannel: string;
 }> {
   const bypassCache = Boolean(options?.bypassCache);
+  const platform = resolvePlatform(options?.platform);
   const cleanChannel = installedChannel?.trim() || 'Release';
   const wantsReleaseOnly = !installedChannel?.trim() || cleanChannel.toLowerCase() === 'release';
 
@@ -506,6 +577,7 @@ export async function resolveTargetLatestVersion(
     const releaseVersions = await getHangarProjectVersions(slug, 5, {
       bypassCache,
       channel: 'Release',
+      platform,
     });
     const latestRelease = pickBestInstallableVersion(releaseVersions);
     if (latestRelease) {
@@ -513,7 +585,7 @@ export async function resolveTargetLatestVersion(
     }
 
     // Only fall back to non-release builds if the Hangar project has no Release channel builds at all
-    const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache });
+    const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache, platform });
     const fallback = pickBestInstallableVersion(anyVersions);
     return {
       latest: fallback,
@@ -523,8 +595,8 @@ export async function resolveTargetLatestVersion(
 
   // Non-release channel (e.g., Snapshot, Beta, Alpha): check same channel and check if a newer Release superseded it
   const [channelVersions, releaseVersions] = await Promise.all([
-    getHangarProjectVersions(slug, 5, { bypassCache, channel: cleanChannel }),
-    getHangarProjectVersions(slug, 3, { bypassCache, channel: 'Release' }).catch(() => []),
+    getHangarProjectVersions(slug, 5, { bypassCache, channel: cleanChannel, platform }),
+    getHangarProjectVersions(slug, 3, { bypassCache, channel: 'Release', platform }).catch(() => []),
   ]);
 
   const latestInChannel = pickBestInstallableVersion(channelVersions);
@@ -545,7 +617,7 @@ export async function resolveTargetLatestVersion(
     return { latest: latestRelease, targetChannel: latestRelease.channelName };
   }
 
-  const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache });
+  const anyVersions = await getHangarProjectVersions(slug, 15, { bypassCache, platform });
   const fallback = pickBestInstallableVersion(anyVersions);
   return {
     latest: fallback,
@@ -553,43 +625,53 @@ export async function resolveTargetLatestVersion(
   };
 }
 
-export async function getInstalledPlugins(): Promise<InstalledPlugin[]> {
-  return readManifest();
+export async function getInstalledPlugins(scope?: PluginStorageScope): Promise<InstalledPlugin[]> {
+  return readManifest(scope);
 }
 
 export async function installHangarPlugin(
   slug: string,
   requestedVersion?: string,
-  options?: { preferredChannel?: string }
+  options?: { preferredChannel?: string; platform?: HangarPlatform | string; nodeId?: string }
 ): Promise<{ plugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
   const safeSlug = assertValidSlug(slug);
+  const platform = resolvePlatform(options?.platform ?? (options?.nodeId ? 'PAPER' : 'VELOCITY'));
+  const scope: PluginStorageScope | undefined = options?.nodeId
+    ? { nodeId: options.nodeId }
+    : undefined;
+  const { pluginsDir } = resolveScopePaths(scope);
+  const platformLabel = platform === 'PAPER' ? 'Paper/Minecraft' : 'Velocity';
+
   let chosen: HangarVersionInfo | undefined;
   let latestVersion: string;
   let details: HangarProjectSummary;
 
   if (requestedVersion) {
     const [projectDetails, versions] = await Promise.all([
-      getHangarProjectDetails(safeSlug),
-      getHangarProjectVersionsWithReleases(safeSlug, 20),
+      getHangarProjectDetails(safeSlug, { platform }),
+      getHangarProjectVersionsWithReleases(safeSlug, 20, { platform }),
     ]);
     details = projectDetails;
     chosen = versions.find((v) => v.name === requestedVersion);
     if (!chosen) {
-      throw new Error(`Requested version ${requestedVersion} was not found on Hangar for ${safeSlug}`);
+      throw new Error(
+        `Requested version ${requestedVersion} was not found on Hangar for ${safeSlug} (${platformLabel})`
+      );
     }
-    const targetLatest = await resolveTargetLatestVersion(safeSlug, chosen.channelName);
+    const targetLatest = await resolveTargetLatestVersion(safeSlug, chosen.channelName, { platform });
     latestVersion = targetLatest.latest?.name || chosen.name;
   } else {
     const [projectDetails, targetLatest] = await Promise.all([
-      getHangarProjectDetails(safeSlug),
+      getHangarProjectDetails(safeSlug, { platform }),
       resolveTargetLatestVersion(safeSlug, options?.preferredChannel || 'Release', {
         bypassCache: true,
+        platform,
       }),
     ]);
     details = projectDetails;
     chosen = targetLatest.latest;
     if (!chosen) {
-      throw new Error(`No Velocity-compatible versions found on Hangar for ${safeSlug}`);
+      throw new Error(`No ${platformLabel}-compatible versions found on Hangar for ${safeSlug}`);
     }
     latestVersion = chosen.name;
   }
@@ -607,7 +689,7 @@ export async function installHangarPlugin(
   }
 
   const fallbackJarName = `${safeSlug}-${chosen.name.replace(/[^a-zA-Z0-9._-]/g, '_')}.jar`;
-  let targetPath = confinePluginPath(chosen.fileName || fallbackJarName);
+  let targetPath = confinePluginPath(chosen.fileName || fallbackJarName, pluginsDir);
   let actualSizeBytes = chosen.sizeBytes ?? 0;
   let actualSha256 = chosen.sha256Hash;
 
@@ -616,7 +698,7 @@ export async function installHangarPlugin(
     chosen.downloadUrl ||
     `${HANGAR_API_BASE}/projects/${encodeURIComponent(safeSlug)}/versions/${encodeURIComponent(
       chosen.name
-    )}/VELOCITY/download`;
+    )}/${platform}/download`;
 
   const { response: dlRes } = await fetchSafeArtifact(downloadTarget, extraAllowedHosts);
 
@@ -624,7 +706,8 @@ export async function installHangarPlugin(
     const resolvedFileName =
       chosen.fileName || extractJarFileNameFromHeaders(dlRes, fallbackJarName);
     targetPath = confinePluginPath(
-      resolvedFileName.toLowerCase().endsWith('.jar') ? resolvedFileName : `${resolvedFileName}.jar`
+      resolvedFileName.toLowerCase().endsWith('.jar') ? resolvedFileName : `${resolvedFileName}.jar`,
+      pluginsDir
     );
 
     const declaredLength = Number(dlRes.headers.get('content-length') || 0);
@@ -633,7 +716,7 @@ export async function installHangarPlugin(
       throw new Error('Plugin artifact exceeds 64 MB safety limit');
     }
 
-    await ensureDirs();
+    await ensureDirs(pluginsDir);
     const tempPath = `${targetPath}.tmp-${crypto.randomUUID()}`;
     const hasher = crypto.createHash('sha256');
     let downloadedBytes = 0;
@@ -692,14 +775,14 @@ export async function installHangarPlugin(
     throw new Error(`Failed to download plugin JAR from Hangar (HTTP ${dlRes.status})`);
   }
 
-  const current = await readManifest();
+  const current = await readManifest(scope);
   const existing = current.find((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
 
   // Clean up old jar if replacing version
   if (existing && existing.fileName !== path.basename(targetPath)) {
     const oldPaths = [
-      confinePluginPath(existing.fileName),
-      confinePluginPath(`${existing.fileName}.disabled`),
+      confinePluginPath(existing.fileName, pluginsDir),
+      confinePluginPath(`${existing.fileName}.disabled`, pluginsDir),
     ];
     for (const p of oldPaths) {
       await fs.unlink(p).catch(() => undefined);
@@ -730,32 +813,37 @@ export async function installHangarPlugin(
   };
 
   if (!installedRecord.enabled) {
-    await fs.rename(targetPath, confinePluginPath(`${installedRecord.fileName}.disabled`));
+    await fs.rename(
+      targetPath,
+      confinePluginPath(`${installedRecord.fileName}.disabled`, pluginsDir)
+    );
   }
 
   const nextList = [
     installedRecord,
     ...current.filter((p) => p.slug.toLowerCase() !== safeSlug.toLowerCase()),
   ];
-  await writeManifest(nextList);
+  await writeManifest(nextList, scope);
 
   return { plugin: installedRecord, allPlugins: nextList };
 }
 
 export async function togglePluginEnabled(
   slug: string,
-  enabled: boolean
+  enabled: boolean,
+  scope?: PluginStorageScope
 ): Promise<{ plugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
   const safeSlug = assertValidSlug(slug);
-  const current = await readManifest();
+  const { pluginsDir } = resolveScopePaths(scope);
+  const current = await readManifest(scope);
   const index = current.findIndex((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
   if (index === -1) {
     throw new Error(`Plugin ${safeSlug} is not installed`);
   }
 
   const plugin = current[index];
-  const activePath = confinePluginPath(plugin.fileName);
-  const disabledPath = confinePluginPath(`${plugin.fileName}.disabled`);
+  const activePath = confinePluginPath(plugin.fileName, pluginsDir);
+  const disabledPath = confinePluginPath(`${plugin.fileName}.disabled`, pluginsDir);
 
   if (enabled && !plugin.enabled) {
     await fs.rename(disabledPath, activePath).catch(() => undefined);
@@ -771,17 +859,18 @@ export async function togglePluginEnabled(
   };
   const nextList = [...current];
   nextList[index] = updated;
-  await writeManifest(nextList);
+  await writeManifest(nextList, scope);
   return { plugin: updated, allPlugins: nextList };
 }
 
 export async function setPluginPendingAction(
   slug: string,
   pendingAction: PendingPluginAction | null,
-  pendingPreviousVersion: string | null = null
+  pendingPreviousVersion: string | null = null,
+  scope?: PluginStorageScope
 ): Promise<InstalledPlugin[]> {
   const safeSlug = assertValidSlug(slug);
-  const current = await readManifest();
+  const current = await readManifest(scope);
   let changed = false;
   const nextList = current.map((p) => {
     if (p.slug.toLowerCase() !== safeSlug.toLowerCase()) return p;
@@ -793,16 +882,16 @@ export async function setPluginPendingAction(
     };
   });
   if (changed) {
-    await writeManifest(nextList);
+    await writeManifest(nextList, scope);
   }
   return nextList;
 }
 
-export async function clearAllPendingPluginActions(): Promise<{
+export async function clearAllPendingPluginActions(scope?: PluginStorageScope): Promise<{
   changed: boolean;
   plugins: InstalledPlugin[];
 }> {
-  const current = await readManifest();
+  const current = await readManifest(scope);
   let changed = false;
   const nextList = current.map((p) => {
     if (!p.pendingAction && !p.pendingPreviousVersion) return p;
@@ -814,39 +903,47 @@ export async function clearAllPendingPluginActions(): Promise<{
     };
   });
   if (changed) {
-    await writeManifest(nextList);
+    await writeManifest(nextList, scope);
   }
   return { changed, plugins: nextList };
 }
 
 export async function uninstallPlugin(
-  slug: string
+  slug: string,
+  scope?: PluginStorageScope
 ): Promise<{ removedPlugin: InstalledPlugin; allPlugins: InstalledPlugin[] }> {
   const safeSlug = assertValidSlug(slug);
-  const current = await readManifest();
+  const { pluginsDir } = resolveScopePaths(scope);
+  const current = await readManifest(scope);
   const target = current.find((p) => p.slug.toLowerCase() === safeSlug.toLowerCase());
   if (!target) {
     throw new Error(`Plugin ${safeSlug} is not installed`);
   }
 
-  await fs.unlink(confinePluginPath(target.fileName)).catch(() => undefined);
-  await fs.unlink(confinePluginPath(`${target.fileName}.disabled`)).catch(() => undefined);
+  await fs.unlink(confinePluginPath(target.fileName, pluginsDir)).catch(() => undefined);
+  await fs.unlink(confinePluginPath(`${target.fileName}.disabled`, pluginsDir)).catch(() => undefined);
 
   const nextList = current.filter((p) => p.slug.toLowerCase() !== safeSlug.toLowerCase());
-  await writeManifest(nextList);
+  await writeManifest(nextList, scope);
   return { removedPlugin: target, allPlugins: nextList };
 }
 
-export async function readPluginBinaryForBridge(plugin: InstalledPlugin): Promise<{
+export async function readPluginBinaryForBridge(
+  plugin: InstalledPlugin,
+  scope?: PluginStorageScope
+): Promise<{
   fileName: string;
   contentBase64: string;
   sha256: string;
 } | null> {
+  const { pluginsDir } = resolveScopePaths(scope);
   const primary = confinePluginPath(
-    plugin.enabled ? plugin.fileName : `${plugin.fileName}.disabled`
+    plugin.enabled ? plugin.fileName : `${plugin.fileName}.disabled`,
+    pluginsDir
   );
   const fallback = confinePluginPath(
-    plugin.enabled ? `${plugin.fileName}.disabled` : plugin.fileName
+    plugin.enabled ? `${plugin.fileName}.disabled` : plugin.fileName,
+    pluginsDir
   );
   const target = await fs
     .access(primary)
@@ -871,8 +968,15 @@ export async function readPluginBinaryForBridge(plugin: InstalledPlugin): Promis
   };
 }
 
-export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
-  const current = await readManifest();
+export async function checkAllPluginUpdates(options?: {
+  platform?: HangarPlatform | string;
+  nodeId?: string;
+}): Promise<InstalledPlugin[]> {
+  const scope: PluginStorageScope | undefined = options?.nodeId
+    ? { nodeId: options.nodeId }
+    : undefined;
+  const platform = resolvePlatform(options?.platform ?? (options?.nodeId ? 'PAPER' : 'VELOCITY'));
+  const current = await readManifest(scope);
   if (current.length === 0) return current;
 
   const updated: InstalledPlugin[] = new Array(current.length);
@@ -888,6 +992,7 @@ export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
             (/snapshot/i.test(plugin.installedVersion) ? 'Snapshot' : 'Release');
           const { latest } = await resolveTargetLatestVersion(plugin.slug, effectiveChannel, {
             bypassCache: true,
+            platform,
           });
           const latestVersion = latest?.name || plugin.latestVersion;
           const updateAvailable = Boolean(
@@ -911,6 +1016,6 @@ export async function checkAllPluginUpdates(): Promise<InstalledPlugin[]> {
     }
   }
 
-  await writeManifest(updated);
+  await writeManifest(updated, scope);
   return updated;
 }

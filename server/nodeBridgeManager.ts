@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { WebSocket, type WebSocketServer } from 'ws';
-import type { ConsoleLogLevel, NodeBridgeStatus } from '../src/types/velocity.ts';
+import type { BridgeRemotePlugin, ConsoleLogLevel, NodeBridgeStatus } from '../src/types/velocity.ts';
 import { isBridgePluginOutdated } from './bridgeVersion.ts';
 
 export interface NodeLogPayload {
@@ -15,6 +15,30 @@ export interface NodeHeartbeatPayload {
   pluginVersion?: string;
   onlinePlayers?: number;
   maxPlayers?: number;
+  plugins?: unknown[];
+}
+
+function normalizeRemotePlugins(raw: unknown): BridgeRemotePlugin[] {
+  if (!Array.isArray(raw)) return [];
+  const result: BridgeRemotePlugin[] = [];
+  for (const item of raw.slice(0, 128)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 100) : id;
+    if (!id && !name) continue;
+    result.push({
+      id: id || name.toLowerCase(),
+      name: name || id,
+      version: typeof obj.version === 'string' ? obj.version.trim().slice(0, 64) : 'unknown',
+      description: typeof obj.description === 'string' ? obj.description.trim().slice(0, 240) : '',
+      authors: typeof obj.authors === 'string' ? obj.authors.trim().slice(0, 160) : '',
+      ...(typeof obj.fileName === 'string' && obj.fileName.trim()
+        ? { fileName: obj.fileName.trim().slice(0, 160) }
+        : {}),
+    });
+  }
+  return result;
 }
 
 export interface NodeRpcResponse {
@@ -38,6 +62,7 @@ interface ActiveNodeConnection {
   serverSoftware: string | null;
   pluginVersion: string | null;
   incompatibleActionDetected: boolean;
+  remotePlugins: BridgeRemotePlugin[];
 }
 
 interface PendingNodeRpc {
@@ -74,7 +99,7 @@ export class BackendNodeBridgeManager {
   public getStatusSnapshot(
     nodeId: string,
     tokenMasked: string,
-    latestPluginVersion = '0.2.3-beta'
+    latestPluginVersion = '0.3.0-beta'
   ): NodeBridgeStatus {
     const conn = this.connections.get(nodeId);
     const connected = Boolean(
@@ -93,6 +118,7 @@ export class BackendNodeBridgeManager {
       latestPluginVersion,
       updateAvailable: connected ? Boolean(conn?.incompatibleActionDetected) || outdatedByVersion : false,
       tokenMasked,
+      remotePlugins: connected && conn ? [...conn.remotePlugins] : [],
     };
   }
 
@@ -188,6 +214,7 @@ export class BackendNodeBridgeManager {
             token?: string;
             serverSoftware?: string;
             pluginVersion?: string;
+            plugins?: unknown[];
             id?: string;
             ok?: boolean;
             message?: string;
@@ -241,6 +268,7 @@ export class BackendNodeBridgeManager {
                   ? msg.pluginVersion.trim().slice(0, 32)
                   : null,
               incompatibleActionDetected: false,
+              remotePlugins: normalizeRemotePlugins(msg.plugins),
             });
 
             ws.send(
@@ -291,6 +319,9 @@ export class BackendNodeBridgeManager {
             }
             if (typeof hb.pluginVersion === 'string' && hb.pluginVersion.trim()) {
               conn.pluginVersion = hb.pluginVersion.trim().slice(0, 32);
+            }
+            if (Array.isArray(hb.plugins)) {
+              conn.remotePlugins = normalizeRemotePlugins(hb.plugins);
             }
             callbacks.onHeartbeat(nodeId);
             return;

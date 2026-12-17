@@ -37,9 +37,9 @@ const PlayersPanel = lazy(() =>
 const HangarPluginsPanel = lazy(() =>
   import('./components/HangarPluginsPanel').then((m) => ({ default: m.HangarPluginsPanel }))
 );
-const ServerPluginsPlaceholder = lazy(() =>
-  import('./components/ServerPluginsPlaceholder').then((m) => ({
-    default: m.ServerPluginsPlaceholder,
+const ServerPluginsPanel = lazy(() =>
+  import('./components/ServerPluginsPanel').then((m) => ({
+    default: m.ServerPluginsPanel,
   }))
 );
 const TerminalPanel = lazy(() =>
@@ -152,6 +152,12 @@ export default function App() {
     updatePlugin,
     checkPluginUpdates,
     uninstallPlugin,
+    installNodePlugin,
+    toggleNodePlugin,
+    updateNodePlugin,
+    checkNodePluginUpdates,
+    uninstallNodePlugin,
+    shutdownBackendNode,
     sendConsoleCommand,
     clearConsoleLogs,
     sendNodeConsoleCommand,
@@ -268,11 +274,16 @@ export default function App() {
     ? state.backends.length + (state.proxyConfigured ? 1 : 0)
     : undefined;
 
+  const totalNodePluginsCount = state
+    ? Object.values(state.nodePlugins ?? {}).reduce((sum, list) => sum + list.length, 0)
+    : 0;
+  const totalPluginsCount = state ? state.plugins.length + totalNodePluginsCount : undefined;
+
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof Activity; count?: number }> = [
     { id: 'overview', label: 'Overview', Icon: Activity },
     { id: 'nodes', label: 'Servers', Icon: Server, count: totalServerCount },
     { id: 'players', label: 'Players', Icon: Users, count: state?.metrics.onlinePlayers },
-    { id: 'plugins', label: 'Plugins', Icon: Package, count: state?.plugins.length },
+    { id: 'plugins', label: 'Plugins', Icon: Package, count: totalPluginsCount },
     { id: 'terminal', label: 'Console', Icon: Terminal, count: state?.logs.length },
     { id: 'settings', label: 'Settings', Icon: Settings },
   ];
@@ -458,6 +469,11 @@ export default function App() {
                         }`}
                       >
                         <span>Minecraft Server Plugins</span>
+                        {state && (
+                          <span className="font-mono tabular-nums text-[11px] opacity-80">
+                            {totalNodePluginsCount}
+                          </span>
+                        )}
                       </button>
                     </div>
                   )}
@@ -721,10 +737,22 @@ export default function App() {
                     onShutdownProxy={shutdownProxy}
                   />
                 ) : (
-                  <ServerPluginsPlaceholder
+                  <ServerPluginsPanel
+                    authToken={authToken}
+                    onUnauthorized={handleUnauthorized}
                     backends={state.backends}
+                    nodePlugins={state.nodePlugins ?? {}}
+                    pendingNodePluginRemovals={state.pendingNodePluginRemovals ?? {}}
+                    latestNodeBridgeVersion={state.latestNodeBridgeVersion}
+                    onInstallNodePlugin={installNodePlugin}
+                    onToggleNodePlugin={toggleNodePlugin}
+                    onUpdateNodePlugin={updateNodePlugin}
+                    onCheckNodeUpdates={checkNodePluginUpdates}
+                    onUninstallNodePlugin={uninstallNodePlugin}
+                    onShutdownNode={shutdownBackendNode}
                     onSwitchToVelocityPlugins={() => selectPluginsSubTab('velocity')}
                     onNavigateToServers={() => selectTab('nodes')}
+                    onOpenNodeBridge={(nodeId) => openNodeDetail(nodeId, 'bridge')}
                   />
                 )
               ) : activeTab === 'settings' ? (

@@ -305,6 +305,32 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
           setState((prev) =>
             prev ? { ...prev, pendingPluginRemovals: msg.payload } : prev
           );
+        } else if (msg.type === 'node:plugins:delta') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const { nodeId, delta } = msg.payload;
+            const currentList = prev.nodePlugins[nodeId] ?? [];
+            const nextList = applyPluginsDelta(currentList, delta);
+            return {
+              ...prev,
+              nodePlugins: {
+                ...prev.nodePlugins,
+                [nodeId]: nextList,
+              },
+            };
+          });
+        } else if (msg.type === 'node:pendingPluginRemovals:updated') {
+          setState((prev) => {
+            if (!prev) return prev;
+            const { nodeId, removals } = msg.payload;
+            return {
+              ...prev,
+              pendingNodePluginRemovals: {
+                ...prev.pendingNodePluginRemovals,
+                [nodeId]: removals,
+              },
+            };
+          });
         } else if (msg.type === 'node:bridge:updated') {
           setState((prev) => {
             if (!prev) return prev;
@@ -588,6 +614,90 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
         `/api/plugins/${encodeURIComponent(slug)}`,
         {
           method: 'DELETE',
+        }
+      ),
+    [requestJson]
+  );
+
+  const installNodePlugin = useCallback(
+    (nodeId: string, slug: string, version?: string) =>
+      requestJson<{
+        ok: boolean;
+        nodeId: string;
+        plugin: InstalledPlugin;
+        plugins: InstalledPlugin[];
+        syncedToServer: boolean;
+        syncWarning?: string | null;
+      }>(`/api/nodes/${encodeURIComponent(nodeId)}/plugins/install`, {
+        method: 'POST',
+        body: JSON.stringify({ slug, version }),
+      }),
+    [requestJson]
+  );
+
+  const toggleNodePlugin = useCallback(
+    (nodeId: string, slug: string, enabled: boolean) =>
+      requestJson<{
+        ok: boolean;
+        nodeId: string;
+        plugin: InstalledPlugin;
+        plugins: InstalledPlugin[];
+        syncedToServer: boolean;
+        syncWarning?: string | null;
+      }>(`/api/nodes/${encodeURIComponent(nodeId)}/plugins/${encodeURIComponent(slug)}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      }),
+    [requestJson]
+  );
+
+  const updateNodePlugin = useCallback(
+    (nodeId: string, slug: string) =>
+      requestJson<{
+        ok: boolean;
+        nodeId: string;
+        plugin: InstalledPlugin;
+        plugins: InstalledPlugin[];
+        syncedToServer: boolean;
+        syncWarning?: string | null;
+      }>(`/api/nodes/${encodeURIComponent(nodeId)}/plugins/${encodeURIComponent(slug)}/update`, {
+        method: 'POST',
+      }),
+    [requestJson]
+  );
+
+  const checkNodePluginUpdates = useCallback(
+    (nodeId: string) =>
+      requestJson<{ ok: boolean; nodeId: string; plugins: InstalledPlugin[] }>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/plugins/check-updates`,
+        {
+          method: 'POST',
+        }
+      ),
+    [requestJson]
+  );
+
+  const uninstallNodePlugin = useCallback(
+    (nodeId: string, slug: string) =>
+      requestJson<{
+        ok: boolean;
+        nodeId: string;
+        plugins: InstalledPlugin[];
+        syncedToServer: boolean;
+        syncWarning?: string | null;
+      }>(`/api/nodes/${encodeURIComponent(nodeId)}/plugins/${encodeURIComponent(slug)}`, {
+        method: 'DELETE',
+      }),
+    [requestJson]
+  );
+
+  const shutdownBackendNode = useCallback(
+    (nodeId: string, reason?: string) =>
+      requestJson<{ ok: boolean; message?: string }>(
+        `/api/nodes/${encodeURIComponent(nodeId)}/shutdown`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
         }
       ),
     [requestJson]
@@ -935,6 +1045,12 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     updatePlugin,
     checkPluginUpdates,
     uninstallPlugin,
+    installNodePlugin,
+    toggleNodePlugin,
+    updateNodePlugin,
+    checkNodePluginUpdates,
+    uninstallNodePlugin,
+    shutdownBackendNode,
     sendConsoleCommand,
     clearConsoleLogs,
     sendNodeConsoleCommand,

@@ -104,6 +104,8 @@ export interface InstalledPlugin {
   pendingPreviousVersion?: string | null;
 }
 
+export type HangarPlatform = 'VELOCITY' | 'PAPER';
+
 export interface HangarProjectSummary {
   id: number;
   name: string;
@@ -169,6 +171,7 @@ export interface NodeBridgeStatus {
   latestPluginVersion: string;
   updateAvailable: boolean;
   tokenMasked: string;
+  remotePlugins?: BridgeRemotePlugin[];
 }
 
 export interface SqliteStorageStats {
@@ -209,6 +212,8 @@ export interface VelocityDashboardState {
   players: ConnectedPlayer[];
   plugins: InstalledPlugin[];
   pendingPluginRemovals: PendingPluginRemoval[];
+  nodePlugins: Record<string, InstalledPlugin[]>;
+  pendingNodePluginRemovals: Record<string, PendingPluginRemoval[]>;
   events: ServerEvent[];
   logs: ConsoleLogEntry[];
   nodeLogs: Record<string, ConsoleLogEntry[]>;
@@ -330,7 +335,12 @@ export type WsServerMessage =
   | { type: 'node:log:new'; payload: { nodeId: string; entry: ConsoleLogEntry } }
   | { type: 'node:logs:cleared'; payload: { nodeId: string; initialLog?: ConsoleLogEntry } }
   | { type: 'node:bridge:updated'; payload: { nodeId: string; status: NodeBridgeStatus } }
-  | { type: 'pendingPluginRemovals:updated'; payload: PendingPluginRemoval[] };
+  | { type: 'pendingPluginRemovals:updated'; payload: PendingPluginRemoval[] }
+  | { type: 'node:plugins:delta'; payload: { nodeId: string; delta: PluginsDelta } }
+  | {
+      type: 'node:pendingPluginRemovals:updated';
+      payload: { nodeId: string; removals: PendingPluginRemoval[] };
+    };
 
 export interface VelocityTomlState {
   content: string;

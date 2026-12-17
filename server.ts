@@ -17,6 +17,8 @@ import { findMatchingRemotePlugin, pluginVersionsMatch } from './src/utils/plugi
 import {
   checkAllPluginUpdates,
   clearAllPendingPluginActions,
+  deleteNodePluginsStorage,
+  getAllNodePluginManifests,
   getHangarProjectVersionsWithReleases,
   getInstalledPlugins,
   installHangarPlugin,
@@ -129,14 +131,15 @@ async function bootstrap() {
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
   const appVersion = readAppVersionFromPackageJson(
     path.resolve(process.cwd(), 'package.json'),
-    '0.2.3-beta'
+    '0.3.0-beta'
   );
   const latestBridgePluginVersion = appVersion;
   const latestNodeBridgeVersion = appVersion;
 
-  const [initialPlugins, initialConfig] = await Promise.all([
+  const [initialPlugins, initialConfig, initialNodePlugins] = await Promise.all([
     getInstalledPlugins(),
     loadAppConfig(),
+    getAllNodePluginManifests(),
   ]);
 
   let persistedConfig: PersistedAppConfig | null = initialConfig;
@@ -147,7 +150,11 @@ async function bootstrap() {
   const statsDb = new StatsDatabase();
   statsDb.init();
 
-  const engine = new VelocityTelemetryEngine(initialPlugins, persistedConfig);
+  const engine = new VelocityTelemetryEngine(
+    initialPlugins,
+    persistedConfig,
+    initialNodePlugins
+  );
   engine.setAppVersion(appVersion);
 
   const getStorageConfig = () =>
@@ -206,7 +213,7 @@ async function bootstrap() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const wssBridge = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 * 1024 });
-  const wssNodeBridge = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const wssNodeBridge = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 
   server.on('upgrade', (request, socket, head) => {
     const reqPath = (request.url || '').split('?')[0];
@@ -502,6 +509,173 @@ async function bootstrap() {
     },
   });
 
+  const nodeRestartedSinceLastCheck = new Set<string>();
+  const reconcilingNodePlugins = new Set<string>();
+  const reconciledNodeMismatchKeys = new Map<string, Set<string>>();
+
+  async function removeRemoteNodePluginFiles(
+    nodeId: string,
+    nodeName: string,
+    fileNames: string[]
+  ): Promise<{
+    removed: string[];
+    disabled: string[];
+    failed: Array<{ fileName: string; reason: string }>;
+  }> {
+    const removed: string[] = [];
+    const disabled: string[] = [];
+    const failed: Array<{ fileName: string; reason: string }> = [];
+
+    for (const fileName of fileNames) {
+      try {
+        const res = await nodeBridgeManager.callRpc(nodeId, 'plugin.uninstall', { fileName });
+        if (res.ok) {
+          removed.push(fileName);
+          continue;
+        }
+        throw new Error(res.message || 'Uninstall RPC returned failure');
+      } catch (uninstallErr) {
+        try {
+          const toggleRes = await nodeBridgeManager.callRpc(nodeId, 'plugin.toggle', {
+            fileName,
+            enabled: false,
+          });
+          if (toggleRes.ok) {
+            disabled.push(fileName);
+            continue;
+          }
+          throw new Error(toggleRes.message || 'Toggle fallback failed');
+        } catch {
+          const reason =
+            uninstallErr instanceof Error ? uninstallErr.message : 'Unable to remove old JAR';
+          failed.push({ fileName, reason });
+          if (!reason.includes('Unsupported node bridge action')) {
+            const warnEvt = engine.addEvent(
+              'plugin',
+              'warning',
+              `Could not remove superseded plugin file ${fileName} on ${nodeName} (${reason}). Delete or disable it in plugins/ before restarting.`
+            );
+            broadcast({ type: 'event:new', payload: warnEvt });
+            const latestLog = engine.getLatestLog();
+            if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+          }
+        }
+      }
+    }
+
+    return { removed, disabled, failed };
+  }
+
+  async function reconcileStagedNodePluginsWithBridge(
+    nodeId: string,
+    remotePlugins: BridgeRemotePlugin[],
+    options?: { force?: boolean }
+  ): Promise<void> {
+    if (!nodeBridgeManager.isConnected(nodeId) || reconcilingNodePlugins.has(nodeId)) return;
+    const backend = engine.getBackendById(nodeId);
+    if (!backend) return;
+
+    reconcilingNodePlugins.add(nodeId);
+    try {
+      const stagedPlugins = engine.getNodePlugins(nodeId);
+      if (stagedPlugins.length === 0) return;
+
+      let mismatchSet = reconciledNodeMismatchKeys.get(nodeId);
+      if (!mismatchSet) {
+        mismatchSet = new Set<string>();
+        reconciledNodeMismatchKeys.set(nodeId, mismatchSet);
+      }
+
+      let updatedManifestList: InstalledPlugin[] | null = null;
+      const scope = { nodeId };
+
+      for (const plugin of stagedPlugins) {
+        const matched = findMatchingRemotePlugin(plugin, remotePlugins);
+
+        if (!plugin.enabled) {
+          if (matched?.fileName) {
+            const key = `disable:${plugin.slug}:${matched.fileName}`;
+            if (options?.force || !mismatchSet.has(key)) {
+              mismatchSet.add(key);
+              await nodeBridgeManager
+                .callRpc(nodeId, 'plugin.toggle', { fileName: matched.fileName, enabled: false })
+                .catch(() => undefined);
+            }
+          }
+          continue;
+        }
+
+        const remoteFileDiffers = Boolean(
+          matched?.fileName && matched.fileName.toLowerCase() !== plugin.fileName.toLowerCase()
+        );
+        const unexpectedVersionMismatch = Boolean(
+          matched &&
+            !plugin.pendingAction &&
+            matched.version &&
+            !pluginVersionsMatch(plugin.installedVersion, matched.version)
+        );
+        const missingFromServer = !matched;
+
+        if (!remoteFileDiffers && !unexpectedVersionMismatch && !missingFromServer) {
+          continue;
+        }
+
+        const key = `sync:${plugin.slug}:${plugin.installedVersion}:${plugin.fileName}:${matched?.fileName || 'none'}:${matched?.version || 'none'}`;
+        if (!options?.force && mismatchSet.has(key)) {
+          continue;
+        }
+        mismatchSet.add(key);
+
+        const binary = await readPluginBinaryForBridge(plugin, scope).catch(() => null);
+        if (binary) {
+          const installRes = await nodeBridgeManager
+            .callRpc(nodeId, 'plugin.install', binary, 60_000)
+            .catch(() => ({ ok: false, message: undefined }));
+          if (installRes.ok) {
+            if (!plugin.pendingAction) {
+              updatedManifestList = await setPluginPendingAction(
+                plugin.slug,
+                matched ? 'update' : 'install',
+                matched?.version && matched.version !== 'unknown' ? matched.version : null,
+                scope
+              ).catch(() => updatedManifestList);
+            }
+          } else if (
+            typeof installRes.message === 'string' &&
+            installRes.message.includes('Unsupported node bridge action')
+          ) {
+            break;
+          }
+        }
+
+        if (remoteFileDiffers && matched?.fileName) {
+          const cleanup = await removeRemoteNodePluginFiles(nodeId, backend.name, [
+            matched.fileName,
+          ]);
+          if (cleanup.removed.length > 0 || cleanup.disabled.length > 0) {
+            const evt = engine.addEvent(
+              'plugin',
+              'info',
+              `Cleaned up superseded ${plugin.name} JAR (${matched.fileName}) on ${backend.name} so ${plugin.fileName} loads on restart`
+            );
+            broadcast({ type: 'event:new', payload: evt });
+            const latestLog = engine.getLatestLog();
+            if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+          }
+        }
+      }
+
+      if (updatedManifestList) {
+        const delta = engine.setNodePlugins(nodeId, updatedManifestList);
+        if (delta) {
+          broadcast({ type: 'node:plugins:delta', payload: { nodeId, delta } });
+        }
+      }
+    } finally {
+      reconcilingNodePlugins.delete(nodeId);
+    }
+  }
+
   nodeBridgeManager.attachWebSocketServer(wssNodeBridge, {
     resolveNodeByToken: (candidateToken) => {
       if (!persistedConfig?.backends?.length) return null;
@@ -519,8 +693,46 @@ async function bootstrap() {
         maskBridgeToken(backend?.bridgeToken),
         latestNodeBridgeVersion
       );
+      if (!status.connected) {
+        nodeRestartedSinceLastCheck.add(nodeId);
+        reconciledNodeMismatchKeys.delete(nodeId);
+      }
       const { messages } = engine.setNodeBridgeStatus(nodeId, status);
       broadcastAll(messages);
+
+      if (status.connected) {
+        if (nodeRestartedSinceLastCheck.has(nodeId)) {
+          nodeRestartedSinceLastCheck.delete(nodeId);
+          const clearedRemovals = engine.clearPendingNodePluginRemovals(nodeId);
+          if (clearedRemovals.changed) {
+            broadcast({
+              type: 'node:pendingPluginRemovals:updated',
+              payload: { nodeId, removals: clearedRemovals.removals },
+            });
+          }
+          void clearAllPendingPluginActions({ nodeId })
+            .then(({ changed, plugins }) => {
+              if (changed) {
+                const delta = engine.setNodePlugins(nodeId, plugins);
+                if (delta) {
+                  broadcast({ type: 'node:plugins:delta', payload: { nodeId, delta } });
+                }
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              void reconcileStagedNodePluginsWithBridge(
+                nodeId,
+                status.remotePlugins ?? []
+              ).catch(() => undefined);
+            });
+        } else {
+          void reconcileStagedNodePluginsWithBridge(
+            nodeId,
+            status.remotePlugins ?? []
+          ).catch(() => undefined);
+        }
+      }
     },
     onHeartbeat: (nodeId) => {
       const backend = persistedConfig?.backends.find((b) => b.id === nodeId);
@@ -531,6 +743,12 @@ async function bootstrap() {
       );
       const { messages } = engine.setNodeBridgeStatus(nodeId, status);
       broadcastAll(messages);
+      if (status.connected) {
+        void reconcileStagedNodePluginsWithBridge(
+          nodeId,
+          status.remotePlugins ?? []
+        ).catch(() => undefined);
+      }
     },
     onLog: (nodeId, log) => {
       const entry = engine.addNodeLog(
@@ -616,11 +834,20 @@ async function bootstrap() {
     const velocityPromise = engine.isProxyConfigured()
       ? checkVelocityVersion(engine.getCurrentVersion())
       : Promise.resolve(null);
+    const nodeIdsWithPlugins = Object.keys(engine.getState().nodePlugins);
     Promise.all([
       velocityPromise,
       checkAllPluginUpdates().catch(() => initialPlugins),
+      Promise.all(
+        nodeIdsWithPlugins.map(async (nodeId) => {
+          const updated = await checkAllPluginUpdates({ platform: 'PAPER', nodeId }).catch(
+            () => null
+          );
+          return { nodeId, updated };
+        })
+      ),
     ])
-      .then(([velStatus, updatedPlugins]) => {
+      .then(([velStatus, updatedPlugins, nodeUpdateResults]) => {
         if (velStatus) {
           engine.setVelocityUpdate(velStatus);
           broadcast({ type: 'velocityUpdate:updated', payload: velStatus });
@@ -628,6 +855,13 @@ async function bootstrap() {
         const pluginsDelta = engine.setPlugins(updatedPlugins);
         if (pluginsDelta) {
           broadcast({ type: 'plugins:delta', payload: pluginsDelta });
+        }
+        for (const { nodeId, updated } of nodeUpdateResults) {
+          if (!updated) continue;
+          const delta = engine.setNodePlugins(nodeId, updated);
+          if (delta) {
+            broadcast({ type: 'node:plugins:delta', payload: { nodeId, delta } });
+          }
         }
       })
       .catch(() => undefined);
@@ -1791,6 +2025,9 @@ async function bootstrap() {
       const target = engine.getBackendById(req.params.id);
       const { messages } = engine.removeBackendServer(req.params.id);
       nodeBridgeManager.disconnectNode(req.params.id, 'Backend server removed from VelocityManager');
+      nodeRestartedSinceLastCheck.delete(req.params.id);
+      reconciledNodeMismatchKeys.delete(req.params.id);
+      await deleteNodePluginsStorage(req.params.id);
       persistedConfig =
         (await updatePersistedProxyAndBackends({
           backends: engine.getPersistedSnapshot().backends,
@@ -2260,13 +2497,18 @@ async function bootstrap() {
     res.json({ ok: true });
   });
 
-  // Hangar API v1 live proxy endpoints
+  // Hangar API v1 live proxy endpoints (supports both VELOCITY and PAPER platforms)
   app.get('/api/hangar/projects', requireAuth, async (req, res) => {
     try {
+      const platform =
+        typeof req.query.platform === 'string' && req.query.platform.toUpperCase() === 'PAPER'
+          ? 'PAPER'
+          : 'VELOCITY';
       const data = await searchHangarProjects({
         q: typeof req.query.q === 'string' ? req.query.q : undefined,
         sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
         category: typeof req.query.category === 'string' ? req.query.category : undefined,
+        platform,
         limit: req.query.limit ? Number(req.query.limit) : 18,
         offset: req.query.offset ? Number(req.query.offset) : 0,
       });
@@ -2280,12 +2522,411 @@ async function bootstrap() {
 
   app.get('/api/hangar/projects/:slug/versions', requireAuth, async (req, res) => {
     try {
-      const versions = await getHangarProjectVersionsWithReleases(req.params.slug, 15);
+      const platform =
+        typeof req.query.platform === 'string' && req.query.platform.toUpperCase() === 'PAPER'
+          ? 'PAPER'
+          : 'VELOCITY';
+      const versions = await getHangarProjectVersionsWithReleases(req.params.slug, 15, {
+        platform,
+      });
       res.json({ versions });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to fetch versions from Hangar',
       });
+    }
+  });
+
+  // Per-server Minecraft plugins lifecycle (local storage + live Node Bridge push to server plugins/)
+  app.post('/api/nodes/:id/plugins/install', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const slug = String(req.body?.slug || '');
+      const version = req.body?.version ? String(req.body.version) : undefined;
+      const scope = { nodeId: backend.id };
+      const prevPlugin = engine.getNodePluginBySlug(backend.id, slug);
+      const remotePluginsSnapshot = backend.nodeBridge?.remotePlugins ?? [];
+      const { plugin, allPlugins } = await installHangarPlugin(slug, version, {
+        platform: 'PAPER',
+        nodeId: backend.id,
+      });
+      let latestPlugins = allPlugins;
+
+      let syncedToServer = false;
+      let syncWarning: string | null = null;
+      if (nodeBridgeManager.isConnected(backend.id)) {
+        const binary = await readPluginBinaryForBridge(plugin, scope);
+        if (binary) {
+          try {
+            const rpcRes = await nodeBridgeManager.callRpc(
+              backend.id,
+              'plugin.install',
+              binary,
+              60_000
+            );
+            syncedToServer = rpcRes.ok;
+            if (rpcRes.ok) {
+              const superseded = collectSupersededPluginFiles(
+                plugin,
+                prevPlugin,
+                remotePluginsSnapshot
+              );
+              if (superseded.length > 0) {
+                await removeRemoteNodePluginFiles(backend.id, backend.name, superseded);
+              }
+              if (!plugin.enabled) {
+                await nodeBridgeManager
+                  .callRpc(backend.id, 'plugin.toggle', {
+                    fileName: plugin.fileName,
+                    enabled: false,
+                  })
+                  .catch(() => undefined);
+              }
+            } else if (rpcRes.message) {
+              syncWarning = translateNodeConfigRpcError(rpcRes.message, backend.name);
+            }
+          } catch (rpcErr) {
+            const rawMsg = rpcErr instanceof Error ? rpcErr.message : 'Node Bridge sync failed';
+            syncWarning = translateNodeConfigRpcError(rawMsg, backend.name);
+          }
+        }
+      }
+
+      if (syncedToServer) {
+        const removedClear = engine.removePendingNodePluginRemoval(backend.id, plugin.slug);
+        if (removedClear.changed) {
+          broadcast({
+            type: 'node:pendingPluginRemovals:updated',
+            payload: { nodeId: backend.id, removals: removedClear.removals },
+          });
+        }
+        const pendingAction = prevPlugin ? 'update' : 'install';
+        latestPlugins = await setPluginPendingAction(
+          plugin.slug,
+          pendingAction,
+          prevPlugin ? prevPlugin.installedVersion : null,
+          scope
+        );
+      }
+
+      const delta = engine.setNodePlugins(backend.id, latestPlugins);
+      const updatedPlugin =
+        latestPlugins.find((p) => p.slug.toLowerCase() === plugin.slug.toLowerCase()) ?? plugin;
+
+      const evt = engine.addEvent(
+        'plugin',
+        syncWarning ? 'warning' : 'success',
+        `Installed ${updatedPlugin.name} v${updatedPlugin.installedVersion} on ${backend.name} from Hangar (${updatedPlugin.fileName})${
+          syncedToServer ? ' · synced to server (restart to apply)' : ''
+        }`
+      );
+      if (delta) broadcast({ type: 'node:plugins:delta', payload: { nodeId: backend.id, delta } });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.status(201).json({
+        ok: true,
+        nodeId: backend.id,
+        plugin: updatedPlugin,
+        plugins: latestPlugins,
+        syncedToServer,
+        syncWarning,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to install Hangar plugin',
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/plugins/:slug/toggle', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const enabled = Boolean(req.body?.enabled);
+      const scope = { nodeId: backend.id };
+      const { plugin, allPlugins } = await togglePluginEnabled(req.params.slug, enabled, scope);
+      let latestPlugins = allPlugins;
+
+      let syncedToServer = false;
+      let syncWarning: string | null = null;
+      if (nodeBridgeManager.isConnected(backend.id)) {
+        try {
+          const rpcRes = await nodeBridgeManager.callRpc(backend.id, 'plugin.toggle', {
+            fileName: plugin.fileName,
+            enabled,
+          });
+          syncedToServer = rpcRes.ok;
+          if (!rpcRes.ok && rpcRes.message) {
+            syncWarning = translateNodeConfigRpcError(rpcRes.message, backend.name);
+          }
+        } catch (rpcErr) {
+          const rawMsg = rpcErr instanceof Error ? rpcErr.message : 'Node Bridge sync failed';
+          syncWarning = translateNodeConfigRpcError(rawMsg, backend.name);
+        }
+      }
+
+      if (syncedToServer) {
+        latestPlugins = await setPluginPendingAction(
+          plugin.slug,
+          enabled ? 'enable' : 'disable',
+          null,
+          scope
+        );
+      }
+
+      const delta = engine.setNodePlugins(backend.id, latestPlugins);
+      const updatedPlugin =
+        latestPlugins.find((p) => p.slug.toLowerCase() === plugin.slug.toLowerCase()) ?? plugin;
+
+      const evt = engine.addEvent(
+        'plugin',
+        syncWarning ? 'warning' : 'info',
+        `${enabled ? 'Enabled' : 'Disabled'} ${updatedPlugin.name} on ${backend.name} (${updatedPlugin.fileName}${
+          enabled ? '' : '.disabled'
+        })${syncedToServer ? ' · synced to server (restart to apply)' : ''}`
+      );
+      if (delta) broadcast({ type: 'node:plugins:delta', payload: { nodeId: backend.id, delta } });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json({
+        ok: true,
+        nodeId: backend.id,
+        plugin: updatedPlugin,
+        plugins: latestPlugins,
+        syncedToServer,
+        syncWarning,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to toggle plugin',
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/plugins/:slug/update', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const scope = { nodeId: backend.id };
+      const prevPlugin = engine.getNodePluginBySlug(backend.id, req.params.slug);
+      const remotePluginsSnapshot = backend.nodeBridge?.remotePlugins ?? [];
+      const { plugin, allPlugins } = await installHangarPlugin(req.params.slug, undefined, {
+        preferredChannel: prevPlugin?.channel || 'Release',
+        platform: 'PAPER',
+        nodeId: backend.id,
+      });
+      let latestPlugins = allPlugins;
+
+      let syncedToServer = false;
+      let syncWarning: string | null = null;
+      if (nodeBridgeManager.isConnected(backend.id)) {
+        const binary = await readPluginBinaryForBridge(plugin, scope);
+        if (binary) {
+          try {
+            const rpcRes = await nodeBridgeManager.callRpc(
+              backend.id,
+              'plugin.install',
+              binary,
+              60_000
+            );
+            syncedToServer = rpcRes.ok;
+            if (rpcRes.ok) {
+              const superseded = collectSupersededPluginFiles(
+                plugin,
+                prevPlugin,
+                remotePluginsSnapshot
+              );
+              if (superseded.length > 0) {
+                await removeRemoteNodePluginFiles(backend.id, backend.name, superseded);
+              }
+            } else if (rpcRes.message) {
+              syncWarning = translateNodeConfigRpcError(rpcRes.message, backend.name);
+            }
+          } catch (rpcErr) {
+            const rawMsg = rpcErr instanceof Error ? rpcErr.message : 'Node Bridge sync failed';
+            syncWarning = translateNodeConfigRpcError(rawMsg, backend.name);
+          }
+        }
+      }
+
+      if (syncedToServer) {
+        latestPlugins = await setPluginPendingAction(
+          plugin.slug,
+          'update',
+          prevPlugin?.installedVersion ?? null,
+          scope
+        );
+      }
+
+      const delta = engine.setNodePlugins(backend.id, latestPlugins);
+      const updatedPlugin =
+        latestPlugins.find((p) => p.slug.toLowerCase() === plugin.slug.toLowerCase()) ?? plugin;
+
+      const evt = engine.addEvent(
+        'plugin',
+        syncWarning ? 'warning' : 'success',
+        `Updated ${updatedPlugin.name} to v${updatedPlugin.installedVersion} on ${backend.name} from Hangar${
+          syncedToServer ? ' · synced to server (restart to apply)' : ''
+        }`
+      );
+      if (delta) broadcast({ type: 'node:plugins:delta', payload: { nodeId: backend.id, delta } });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json({
+        ok: true,
+        nodeId: backend.id,
+        plugin: updatedPlugin,
+        plugins: latestPlugins,
+        syncedToServer,
+        syncWarning,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update plugin',
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/plugins/check-updates', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const allPlugins = await checkAllPluginUpdates({
+        platform: 'PAPER',
+        nodeId: backend.id,
+      });
+      const delta = engine.setNodePlugins(backend.id, allPlugins);
+      const outdated = allPlugins.filter((p) => p.updateAvailable).length;
+      const evt = engine.addEvent(
+        'plugin',
+        outdated > 0 ? 'warning' : 'info',
+        `Checked Hangar for updates on ${backend.name} across ${allPlugins.length} plugins (${outdated} update${outdated === 1 ? '' : 's'} available)`
+      );
+      if (delta) broadcast({ type: 'node:plugins:delta', payload: { nodeId: backend.id, delta } });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json({ ok: true, nodeId: backend.id, plugins: allPlugins });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to check Hangar updates',
+      });
+    }
+  });
+
+  app.delete('/api/nodes/:id/plugins/:slug', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    try {
+      const scope = { nodeId: backend.id };
+      const { removedPlugin, allPlugins } = await uninstallPlugin(req.params.slug, scope);
+      const delta = engine.setNodePlugins(backend.id, allPlugins);
+
+      let syncedToServer = false;
+      let syncWarning: string | null = null;
+      if (nodeBridgeManager.isConnected(backend.id)) {
+        try {
+          const rpcRes = await nodeBridgeManager.callRpc(backend.id, 'plugin.uninstall', {
+            fileName: removedPlugin.fileName,
+          });
+          syncedToServer = rpcRes.ok;
+          if (!rpcRes.ok && rpcRes.message) {
+            syncWarning = translateNodeConfigRpcError(rpcRes.message, backend.name);
+          }
+        } catch (rpcErr) {
+          const rawMsg = rpcErr instanceof Error ? rpcErr.message : 'Node Bridge sync failed';
+          syncWarning = translateNodeConfigRpcError(rawMsg, backend.name);
+        }
+      }
+
+      if (syncedToServer && removedPlugin.enabled) {
+        const removals = engine.addPendingNodePluginRemoval(backend.id, {
+          slug: removedPlugin.slug,
+          name: removedPlugin.name,
+          fileName: removedPlugin.fileName,
+          version: removedPlugin.installedVersion,
+          removedAt: Date.now(),
+        });
+        broadcast({
+          type: 'node:pendingPluginRemovals:updated',
+          payload: { nodeId: backend.id, removals },
+        });
+      }
+
+      const evt = engine.addEvent(
+        'plugin',
+        'warning',
+        `Uninstalled ${removedPlugin.name} from ${backend.name}${
+          syncedToServer ? ' · removed from server plugins/ (restart to unload)' : ''
+        }`
+      );
+      if (delta) broadcast({ type: 'node:plugins:delta', payload: { nodeId: backend.id, delta } });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json({
+        ok: true,
+        nodeId: backend.id,
+        plugins: allPlugins,
+        syncedToServer,
+        syncWarning,
+      });
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Plugin not found',
+      });
+    }
+  });
+
+  app.post('/api/nodes/:id/shutdown', requireAuth, async (req, res) => {
+    const backend = engine.getBackendById(req.params.id);
+    if (!backend) {
+      res.status(404).json({ error: 'Backend server not found' });
+      return;
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+    try {
+      const result = await nodeBridgeManager.callRpc(backend.id, 'server.shutdown', { reason });
+      if (!result.ok) {
+        res.status(400).json({
+          error: translateNodeConfigRpcError(
+            result.message || 'Server shutdown failed',
+            backend.name
+          ),
+        });
+        return;
+      }
+      const evt = engine.addEvent(
+        'node',
+        'warning',
+        `Initiated graceful shutdown on ${backend.name} via Node Bridge`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+      res.json({ ok: true, message: result.message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Node Bridge is not connected';
+      res.status(400).json({ error: translateNodeConfigRpcError(msg, backend.name) });
     }
   });
 

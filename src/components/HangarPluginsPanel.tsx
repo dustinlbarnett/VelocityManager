@@ -14,8 +14,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type {
   BridgeRemotePlugin,
+  HangarPlatform,
   HangarProjectSummary,
   HangarVersionInfo,
   InstalledPlugin,
@@ -27,20 +29,35 @@ import {
   type PluginRuntimeStatus,
 } from '../utils/pluginRuntime';
 
+export interface PluginMutationResponse {
+  syncWarning?: string | null;
+}
+
 interface HangarPluginsPanelProps {
   authToken: string | null;
   onUnauthorized?: () => void;
+  platform?: HangarPlatform;
+  title?: string;
+  subtitle?: string;
+  targetNoun?: string;
+  bridgeLabel?: string;
+  storagePathLabel?: string;
+  shutdownActionLabel?: string;
+  serverSelectorSlot?: ReactNode;
+  topWarningSlot?: ReactNode;
+  onOpenBridgeSetup?: () => void;
+  bridgeSetupLabel?: string;
   installedPlugins: InstalledPlugin[];
   pendingPluginRemovals: PendingPluginRemoval[];
   proxyName: string;
   onlinePlayersCount: number;
   bridgeConnected: boolean;
   remotePlugins: BridgeRemotePlugin[];
-  onInstallPlugin: (slug: string, version?: string) => Promise<unknown>;
-  onTogglePlugin: (slug: string, enabled: boolean) => Promise<unknown>;
-  onUpdatePlugin: (slug: string) => Promise<unknown>;
+  onInstallPlugin: (slug: string, version?: string) => Promise<PluginMutationResponse | unknown>;
+  onTogglePlugin: (slug: string, enabled: boolean) => Promise<PluginMutationResponse | unknown>;
+  onUpdatePlugin: (slug: string) => Promise<PluginMutationResponse | unknown>;
   onCheckUpdates: () => Promise<unknown>;
-  onUninstallPlugin: (slug: string) => Promise<unknown>;
+  onUninstallPlugin: (slug: string) => Promise<PluginMutationResponse | unknown>;
   onShutdownProxy: (reason?: string) => Promise<unknown>;
 }
 
@@ -135,6 +152,17 @@ const CATEGORIES = [
 export function HangarPluginsPanel({
   authToken,
   onUnauthorized,
+  platform = 'VELOCITY',
+  title,
+  subtitle,
+  targetNoun,
+  bridgeLabel,
+  storagePathLabel,
+  shutdownActionLabel,
+  serverSelectorSlot,
+  topWarningSlot,
+  onOpenBridgeSetup,
+  bridgeSetupLabel,
   installedPlugins,
   pendingPluginRemovals,
   proxyName,
@@ -148,6 +176,13 @@ export function HangarPluginsPanel({
   onUninstallPlugin,
   onShutdownProxy,
 }: HangarPluginsPanelProps) {
+  const isPaper = platform === 'PAPER';
+  const resolvedTargetNoun = targetNoun || (isPaper ? proxyName : 'Velocity');
+  const resolvedBridgeLabel = bridgeLabel || (isPaper ? 'Node Bridge' : 'Management Bridge');
+  const resolvedStorageLabel = storagePathLabel || '/data/plugins';
+  const resolvedShutdownRpcLabel = shutdownActionLabel || (isPaper ? 'server.shutdown' : 'proxy.shutdown');
+  const platformDisplay = isPaper ? 'Paper / Spigot / Purpur / Folia' : 'Velocity';
+  const platformShort = isPaper ? 'Minecraft server' : 'Velocity';
   const [activeView, setActiveView] = useState<'installed' | 'browse'>('installed');
   const [installedQuery, setInstalledQuery] = useState('');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -202,6 +237,7 @@ export function HangarPluginsPanel({
     setRegistryError(null);
     try {
       const params = new URLSearchParams({
+        platform,
         sort,
         limit: '12',
         offset: String(offset),
@@ -232,7 +268,7 @@ export function HangarPluginsPanel({
         setLoadingRegistry(false);
       }
     }
-  }, [authToken, category, debouncedQuery, offset, onUnauthorized, sort]);
+  }, [authToken, category, debouncedQuery, offset, onUnauthorized, platform, sort]);
 
   useEffect(() => {
     if (activeView === 'browse') {
@@ -262,11 +298,11 @@ export function HangarPluginsPanel({
     for (const plugin of installedPlugins) {
       map.set(
         plugin.slug.toLowerCase(),
-        evaluatePluginRuntimeStatus(plugin, bridgeConnected, remotePlugins)
+        evaluatePluginRuntimeStatus(plugin, bridgeConnected, remotePlugins, resolvedTargetNoun)
       );
     }
     return map;
-  }, [installedPlugins, bridgeConnected, remotePlugins]);
+  }, [installedPlugins, bridgeConnected, remotePlugins, resolvedTargetNoun]);
 
   const pendingPlugins = useMemo(
     () =>
@@ -331,11 +367,14 @@ export function HangarPluginsPanel({
     setVersionsList([]);
     setLoadingVersions(true);
     try {
-      const res = await fetch(`/api/hangar/projects/${encodeURIComponent(slug)}/versions`, {
-        signal: controller.signal,
-        credentials: 'same-origin',
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-      });
+      const res = await fetch(
+        `/api/hangar/projects/${encodeURIComponent(slug)}/versions?platform=${encodeURIComponent(platform)}`,
+        {
+          signal: controller.signal,
+          credentials: 'same-origin',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        }
+      );
       if (res.status === 401) {
         onUnauthorized?.();
         return;
@@ -357,17 +396,33 @@ export function HangarPluginsPanel({
     }
   };
 
+  const extractSyncWarning = (res: unknown): string | null => {
+    if (res && typeof res === 'object' && 'syncWarning' in res) {
+      const warning = (res as PluginMutationResponse).syncWarning;
+      return typeof warning === 'string' && warning.trim() ? warning : null;
+    }
+    return null;
+  };
+
   const handleInstall = async (slug: string, version?: string) => {
     setBusySlug(slug);
     setPluginActionMessage(null);
     try {
-      await onInstallPlugin(slug, version);
-      setPluginActionMessage({
-        type: 'success',
-        text: version
-          ? `Downloaded ${slug} v${version} to plugins/. Restart Velocity to apply the new plugin build.`
-          : `Downloaded latest Velocity build of ${slug} to plugins/. Restart Velocity to apply it.`,
-      });
+      const res = await onInstallPlugin(slug, version);
+      const syncWarning = extractSyncWarning(res);
+      setPluginActionMessage(
+        syncWarning
+          ? {
+              type: 'error',
+              text: `Staged ${slug} locally, but live server sync failed: ${syncWarning}`,
+            }
+          : {
+              type: 'success',
+              text: version
+                ? `Downloaded ${slug} v${version} to plugins/. Restart ${resolvedTargetNoun} to apply the new plugin build.`
+                : `Downloaded latest ${platformShort} build of ${slug} to plugins/. Restart ${resolvedTargetNoun} to apply it.`,
+            }
+      );
       setVersionsModalProject(null);
     } catch (err) {
       setPluginActionMessage({
@@ -383,11 +438,19 @@ export function HangarPluginsPanel({
     setBusySlug(plugin.slug);
     setPluginActionMessage(null);
     try {
-      await onUpdatePlugin(plugin.slug);
-      setPluginActionMessage({
-        type: 'success',
-        text: `Downloaded ${plugin.name} v${plugin.latestVersion} to plugins/. Restart Velocity to apply the update.`,
-      });
+      const res = await onUpdatePlugin(plugin.slug);
+      const syncWarning = extractSyncWarning(res);
+      setPluginActionMessage(
+        syncWarning
+          ? {
+              type: 'error',
+              text: `Staged ${plugin.name} v${plugin.latestVersion} locally, but live server sync failed: ${syncWarning}`,
+            }
+          : {
+              type: 'success',
+              text: `Downloaded ${plugin.name} v${plugin.latestVersion} to plugins/. Restart ${resolvedTargetNoun} to apply the update.`,
+            }
+      );
     } catch (err) {
       setPluginActionMessage({
         type: 'error',
@@ -426,12 +489,15 @@ export function HangarPluginsPanel({
       setConfirmRestartModalOpen(false);
       setPluginActionMessage({
         type: 'success',
-        text: 'Graceful Velocity shutdown sent. Pending plugin statuses will clear automatically as soon as Velocity restarts and the Management Bridge reconnects.',
+        text: `Graceful ${resolvedTargetNoun} shutdown sent. Pending plugin statuses will clear automatically as soon as ${resolvedTargetNoun} restarts and the ${resolvedBridgeLabel} reconnects.`,
       });
     } catch (err) {
       setPluginActionMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to send restart/shutdown command to Velocity',
+        text:
+          err instanceof Error
+            ? err.message
+            : `Failed to send restart/shutdown command to ${resolvedTargetNoun}`,
       });
     } finally {
       setRestartingProxy(false);
@@ -445,11 +511,13 @@ export function HangarPluginsPanel({
       {/* Header & Segmented Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Hangar Plugin Manager</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            {title || 'Hangar Plugin Manager'}
+          </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Install, update, and toggle Velocity proxy plugins directly from{' '}
+            {subtitle || `Install, update, and toggle ${platformShort} plugins directly from`}{' '}
             <a
-              href="https://hangar.papermc.io/?platform=VELOCITY"
+              href={`https://hangar.papermc.io/?platform=${platform}`}
               target="_blank"
               rel="noreferrer"
               className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 underline underline-offset-4"
@@ -486,6 +554,9 @@ export function HangarPluginsPanel({
         </div>
       </div>
 
+      {serverSelectorSlot}
+      {topWarningSlot}
+
       {pluginActionMessage && (
         <div
           className={`flex items-center justify-between gap-3 px-4 py-3 border text-sm ${
@@ -512,10 +583,10 @@ export function HangarPluginsPanel({
             <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1.5 min-w-0">
               <div className="text-sm font-semibold text-amber-950 dark:text-amber-100">
-                {pendingChangeItems.length} plugin change{pendingChangeItems.length === 1 ? '' : 's'} waiting for a Velocity restart
+                {pendingChangeItems.length} plugin change{pendingChangeItems.length === 1 ? '' : 's'} waiting for a {resolvedTargetNoun} restart
               </div>
               <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                Velocity only loads, replaces, or unloads plugin JARs on startup. Restarting the proxy will interrupt connections and disconnect{' '}
+                {resolvedTargetNoun} only loads, replaces, or unloads plugin JARs on startup. Restarting will interrupt connections and disconnect{' '}
                 <span className="font-semibold tabular-nums">
                   {onlinePlayersCount} online player{onlinePlayersCount === 1 ? '' : 's'}
                 </span>
@@ -542,7 +613,7 @@ export function HangarPluginsPanel({
             className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Power className="w-3.5 h-3.5" />
-            Apply Changes (Restart Velocity)
+            Apply Changes (Restart {resolvedTargetNoun})
           </button>
         </div>
       )}
@@ -556,7 +627,7 @@ export function HangarPluginsPanel({
                 type="text"
                 value={installedQuery}
                 onChange={(e) => setInstalledQuery(e.target.value)}
-                placeholder="Filter installed Velocity plugins..."
+                placeholder={`Filter installed ${platformShort} plugins...`}
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -582,8 +653,8 @@ export function HangarPluginsPanel({
                 onClick={() => setConfirmRestartModalOpen(true)}
                 title={
                   bridgeConnected
-                    ? 'Restart Velocity to apply plugin changes (disconnects online players)'
-                    : 'Connect Management Bridge to restart Velocity remotely'
+                    ? `Restart ${resolvedTargetNoun} to apply plugin changes (disconnects online players)`
+                    : `Connect ${resolvedBridgeLabel} to restart ${resolvedTargetNoun} remotely`
                 }
                 className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
                   hasPendingChanges && bridgeConnected
@@ -592,22 +663,33 @@ export function HangarPluginsPanel({
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                Restart Velocity
+                Restart {resolvedTargetNoun}
               </button>
             </div>
           </div>
 
-          <div className="px-4 py-2.5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400">
-            <span
-              className={`w-2 h-2 shrink-0 ${
-                bridgeConnected ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
-            />
-            <span>
-              {bridgeConnected
-                ? "Management Bridge connected — Hangar installs, toggles, updates, and uninstalls sync directly to Velocity's plugins directory. Restart Velocity to load or unload JAR changes."
-                : 'Management Bridge not connected — plugins are staged locally in /data/plugins. Open your Velocity server in Servers to pair the companion plugin and push JARs directly to Velocity.'}
-            </span>
+          <div className="px-4 py-2.5 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-2 h-2 shrink-0 ${
+                  bridgeConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              <span>
+                {bridgeConnected
+                  ? `${resolvedBridgeLabel} connected — Hangar installs, toggles, updates, and uninstalls sync directly to ${resolvedTargetNoun}'s plugins directory. Restart ${resolvedTargetNoun} to load or unload JAR changes.`
+                  : `${resolvedBridgeLabel} not connected — plugins are staged locally in ${resolvedStorageLabel}. Open ${resolvedTargetNoun} in Servers to pair the companion plugin and push JARs directly.`}
+              </span>
+            </div>
+            {!bridgeConnected && onOpenBridgeSetup && (
+              <button
+                type="button"
+                onClick={onOpenBridgeSetup}
+                className="px-2.5 py-1 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {bridgeSetupLabel || 'Configure Bridge'}
+              </button>
+            )}
           </div>
 
           <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 overflow-hidden shadow-xs dark:shadow-none">
@@ -616,11 +698,11 @@ export function HangarPluginsPanel({
                 <Package className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                   {installedPlugins.length === 0
-                    ? 'No Velocity plugins installed yet'
+                    ? `No ${platformShort} plugins installed yet`
                     : 'No installed plugins match your filter'}
                 </p>
                 <p className="text-xs text-slate-500 mt-1 mb-4">
-                  Browse the Hangar registry to download Velocity-compatible JAR builds.
+                  Browse the Hangar registry to download {platformDisplay}-compatible JAR builds.
                 </p>
                 <button
                   type="button"
@@ -707,11 +789,19 @@ export function HangarPluginsPanel({
                             setBusySlug(plugin.slug);
                             setPluginActionMessage(null);
                             try {
-                              await onTogglePlugin(plugin.slug, !plugin.enabled);
-                              setPluginActionMessage({
-                                type: 'success',
-                                text: `${!plugin.enabled ? 'Enabled' : 'Disabled'} ${plugin.name} on disk. Restart Velocity to apply the change.`,
-                              });
+                              const res = await onTogglePlugin(plugin.slug, !plugin.enabled);
+                              const syncWarning = extractSyncWarning(res);
+                              setPluginActionMessage(
+                                syncWarning
+                                  ? {
+                                      type: 'error',
+                                      text: `${!plugin.enabled ? 'Enabled' : 'Disabled'} ${plugin.name} locally, but live server sync failed: ${syncWarning}`,
+                                    }
+                                  : {
+                                      type: 'success',
+                                      text: `${!plugin.enabled ? 'Enabled' : 'Disabled'} ${plugin.name} on disk. Restart ${resolvedTargetNoun} to apply the change.`,
+                                    }
+                              );
                             } catch (err) {
                               setPluginActionMessage({
                                 type: 'error',
@@ -738,13 +828,21 @@ export function HangarPluginsPanel({
                             setBusySlug(plugin.slug);
                             setPluginActionMessage(null);
                             try {
-                              await onUninstallPlugin(plugin.slug);
-                              setPluginActionMessage({
-                                type: 'success',
-                                text: bridgeConnected
-                                  ? `Removed ${plugin.name} from plugins/. Restart Velocity to unload it from memory.`
-                                  : `Removed ${plugin.name} from local plugins directory.`,
-                              });
+                              const res = await onUninstallPlugin(plugin.slug);
+                              const syncWarning = extractSyncWarning(res);
+                              setPluginActionMessage(
+                                syncWarning
+                                  ? {
+                                      type: 'error',
+                                      text: `Removed ${plugin.name} locally, but live server sync failed: ${syncWarning}`,
+                                    }
+                                  : {
+                                      type: 'success',
+                                      text: bridgeConnected
+                                        ? `Removed ${plugin.name} from plugins/. Restart ${resolvedTargetNoun} to unload it from memory.`
+                                        : `Removed ${plugin.name} from local plugins directory.`,
+                                    }
+                              );
                             } catch (err) {
                               setPluginActionMessage({
                                 type: 'error',
@@ -771,10 +869,10 @@ export function HangarPluginsPanel({
               <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Loaded Plugins Reported by Velocity
+                    Loaded Plugins Reported by {resolvedTargetNoun}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Live plugin containers currently active on the connected Velocity instance.
+                    Live plugins currently active on the connected {platformShort} instance.
                   </p>
                 </div>
                 <span className="text-xs font-mono tabular-nums text-slate-500">
@@ -828,7 +926,11 @@ export function HangarPluginsPanel({
                 type="text"
                 value={hangarQuery}
                 onChange={(e) => setHangarQuery(e.target.value)}
-                placeholder="Search Hangar for Velocity plugins (e.g. ViaVersion, LuckPerms, MiniMOTD)..."
+                placeholder={
+                  isPaper
+                    ? 'Search Hangar for Paper / Spigot / Purpur / Folia plugins (e.g. EssentialsX, LuckPerms, WorldEdit)...'
+                    : 'Search Hangar for Velocity plugins (e.g. ViaVersion, LuckPerms, MiniMOTD)...'
+                }
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -889,7 +991,9 @@ export function HangarPluginsPanel({
             </div>
           ) : projects.length === 0 ? (
             <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800/90 p-10 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No Velocity plugins found on Hangar</p>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                No {platformDisplay} plugins found on Hangar
+              </p>
               <p className="text-xs text-slate-500 mt-1">
                 Try broadening your search terms or clearing the category filter.
               </p>
@@ -1000,7 +1104,7 @@ export function HangarPluginsPanel({
             <div className="flex items-center justify-between pt-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-mono tabular-nums">
                 Showing {offset + 1}–{Math.min(offset + projects.length, totalProjects)} of{' '}
-                {totalProjects.toLocaleString()} Velocity plugins
+                {totalProjects.toLocaleString()} {isPaper ? 'Paper' : 'Velocity'} plugins
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -1033,7 +1137,7 @@ export function HangarPluginsPanel({
               <div className="flex items-center gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Restart Velocity to Apply Changes?
+                  Restart {proxyName} to Apply Changes?
                 </h2>
               </div>
               <button
@@ -1053,14 +1157,14 @@ export function HangarPluginsPanel({
                   Server Interruption Warning
                 </div>
                 <p>
-                  Restarting <span className="font-semibold">{proxyName}</span> will interrupt all proxy traffic and immediately disconnect{' '}
+                  Restarting <span className="font-semibold">{proxyName}</span> will interrupt server activity and disconnect{' '}
                   <span className="font-semibold tabular-nums">
                     {onlinePlayersCount} currently online player{onlinePlayersCount === 1 ? '' : 's'}
                   </span>
                   .
                 </p>
                 <p>
-                  Velocity cannot hot-load or unload plugin JARs at runtime. A full proxy restart is required to apply plugin installs, updates, toggles, or removals.
+                  {resolvedTargetNoun} cannot safely hot-load or unload plugin JARs at runtime. A full restart is required to apply plugin installs, updates, toggles, or removals.
                 </p>
               </div>
 
@@ -1087,7 +1191,7 @@ export function HangarPluginsPanel({
                 </div>
               ) : (
                 <div className="text-xs text-slate-600 dark:text-slate-400">
-                  No staged Hangar changes detected, but restarting will reload Velocity and apply any manually added or removed JAR files in <span className="font-mono">plugins/</span>.
+                  No staged Hangar changes detected, but restarting will reload {proxyName} and apply any manually added or removed JAR files in <span className="font-mono">plugins/</span>.
                 </div>
               )}
 
@@ -1096,7 +1200,7 @@ export function HangarPluginsPanel({
                   htmlFor="plugin-apply-restart-reason"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                 >
-                  Player disconnect message
+                  {isPaper ? 'Server broadcast / disconnect notice' : 'Player disconnect message'}
                 </label>
                 <input
                   id="plugin-apply-restart-reason"
@@ -1109,7 +1213,7 @@ export function HangarPluginsPanel({
               </div>
 
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Sends a graceful shutdown command (<span className="font-mono">proxy.shutdown</span>). If Velocity runs under Docker (<span className="font-mono">restart: unless-stopped</span>), systemd, or a restart script, it will start back up automatically; if launched manually, start Velocity again once it exits.
+                Sends a graceful shutdown command (<span className="font-mono">{resolvedShutdownRpcLabel}</span>). If {resolvedTargetNoun} runs under Docker (<span className="font-mono">restart: unless-stopped</span>), systemd, or a restart script, it will start back up automatically; if launched manually, start it again once it exits.
               </p>
             </div>
 
@@ -1129,7 +1233,7 @@ export function HangarPluginsPanel({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Power className="w-3.5 h-3.5" />
-                {restartingProxy ? 'Restarting Velocity...' : 'Confirm Restart & Apply'}
+                {restartingProxy ? `Restarting ${resolvedTargetNoun}...` : 'Confirm Restart & Apply'}
               </button>
             </div>
           </div>
@@ -1143,7 +1247,7 @@ export function HangarPluginsPanel({
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  {versionsModalProject.name} — Velocity Builds
+                  {versionsModalProject.name} — {isPaper ? 'Paper / Server' : 'Velocity'} Builds
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   Select a Release or Snapshot version from Hangar to download into plugins/
@@ -1165,11 +1269,11 @@ export function HangarPluginsPanel({
             <div className="overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800/80 flex-1">
               {loadingVersions ? (
                 <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-400">
-                  Fetching Velocity artifacts from hangar.papermc.io...
+                  Fetching {isPaper ? 'Paper' : 'Velocity'} artifacts from hangar.papermc.io...
                 </div>
               ) : versionsList.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-600 dark:text-slate-400">
-                  No Velocity builds returned for this project.
+                  No {isPaper ? 'Paper' : 'Velocity'} builds returned for this project.
                 </div>
               ) : (
                 versionsList.map((ver) => {

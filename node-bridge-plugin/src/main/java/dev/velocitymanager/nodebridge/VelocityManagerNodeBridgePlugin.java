@@ -13,6 +13,8 @@ import org.apache.logging.log4j.core.config.Configuration;
 import org.apache.logging.log4j.core.config.Property;
 import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.bukkit.Bukkit;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
@@ -25,12 +27,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -135,6 +141,7 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
     private final Deque<JsonObject> pendingLogQueue = new ArrayDeque<>();
 
     private Path serverRoot;
+    private Path pluginsDirectory;
     private Path backupDir;
 
     private volatile WebSocket socket;
@@ -153,6 +160,8 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
         } catch (IOException ex) {
             this.serverRoot = Paths.get("").toAbsolutePath().normalize();
         }
+        Path dataParent = getDataFolder().toPath().toAbsolutePath().normalize().getParent();
+        this.pluginsDirectory = (dataParent != null ? dataParent : this.serverRoot.resolve("plugins")).normalize();
         this.backupDir = getDataFolder().toPath().toAbsolutePath().normalize().resolve("config-backups");
 
         this.bridgeUrl = getConfig().getString("bridge-url", "").trim();
@@ -238,6 +247,7 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
                     auth.addProperty("token", nodeToken);
                     auth.addProperty("serverSoftware", Bukkit.getName() + " " + Bukkit.getVersion());
                     auth.addProperty("pluginVersion", getDescription().getVersion());
+                    auth.add("plugins", collectPluginsJson());
                     sendJson(auth);
                 });
         } catch (Exception ex) {
@@ -309,6 +319,7 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
             payload.addProperty("pluginVersion", getDescription().getVersion());
             payload.addProperty("onlinePlayers", Bukkit.getOnlinePlayers().size());
             payload.addProperty("maxPlayers", Bukkit.getMaxPlayers());
+            payload.add("plugins", collectPluginsJson());
 
             JsonObject wrapper = new JsonObject();
             wrapper.addProperty("type", "node:heartbeat");
@@ -386,11 +397,157 @@ public final class VelocityManagerNodeBridgePlugin extends JavaPlugin {
                     handleConfigRestore(id, spec);
                 }
 
+                case "plugin.install" -> {
+                    String rawName = params.has("fileName") ? params.get("fileName").getAsString() : "";
+                    String cleanName = sanitizeJarFileName(rawName, false);
+                    byte[] bytes = Base64.getDecoder().decode(params.get("contentBase64").getAsString());
+                    String expectedSha = params.has("sha256") ? params.get("sha256").getAsString().trim().toLowerCase(Locale.ROOT) : "";
+                    if (!expectedSha.isEmpty()) {
+                        String actualSha = sha256Hex(bytes);
+                        if (!actualSha.equals(expectedSha)) {
+                            sendRpcResult(id, false, "SHA-256 verification failed for " + cleanName);
+                            return;
+                        }
+                    }
+                    Files.createDirectories(pluginsDirectory);
+                    Path dest = confinePluginPath(cleanName);
+                    Path disabled = confinePluginPath(cleanName + ".disabled");
+                    Path tmp = confinePluginPath(cleanName + ".tmp-" + UUID.randomUUID());
+                    Files.write(tmp, bytes);
+                    Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
+                    Files.deleteIfExists(disabled);
+                    sendRpcResult(id, true, "Synced " + cleanName + " to server plugins/ (restart server to load)");
+                }
+
+                case "plugin.toggle" -> {
+                    String rawName = params.has("fileName") ? params.get("fileName").getAsString() : "";
+                    String cleanName = sanitizeJarFileName(rawName, false);
+                    boolean enabled = params.has("enabled") && params.get("enabled").getAsBoolean();
+                    Path enabledPath = confinePluginPath(cleanName);
+                    Path disabledPath = confinePluginPath(cleanName + ".disabled");
+                    if (enabled) {
+                        if (Files.exists(disabledPath)) {
+                            Files.move(disabledPath, enabledPath, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    } else {
+                        if (Files.exists(enabledPath)) {
+                            Files.move(enabledPath, disabledPath, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    }
+                    sendRpcResult(id, true, (enabled ? "Enabled " : "Disabled ") + cleanName + " in server plugins/");
+                }
+
+                case "plugin.uninstall" -> {
+                    String rawName = params.has("fileName") ? params.get("fileName").getAsString() : "";
+                    String cleanName = sanitizeJarFileName(rawName, false);
+                    Path enabledPath = confinePluginPath(cleanName);
+                    Path disabledPath = confinePluginPath(cleanName + ".disabled");
+                    Files.deleteIfExists(disabledPath);
+                    if (Files.exists(enabledPath)) {
+                        try {
+                            Files.delete(enabledPath);
+                        } catch (IOException lockEx) {
+                            try {
+                                Files.move(enabledPath, disabledPath, StandardCopyOption.REPLACE_EXISTING);
+                            } catch (IOException moveEx) {
+                                enabledPath.toFile().deleteOnExit();
+                                sendRpcResult(id, true, "Scheduled " + cleanName + " for removal on server exit");
+                                return;
+                            }
+                            sendRpcResult(id, true, "Disabled locked " + cleanName + " in server plugins/ (" + lockEx.getMessage() + ")");
+                            return;
+                        }
+                    }
+                    sendRpcResult(id, true, "Removed " + cleanName + " from server plugins/");
+                }
+
+                case "server.shutdown" -> {
+                    String reason = params.has("reason") && !params.get("reason").getAsString().isBlank()
+                        ? params.get("reason").getAsString().trim()
+                        : "Server shutting down via VelocityManager";
+                    sendRpcResult(id, true, "Initiating graceful server shutdown");
+                    scheduler.schedule(() -> runOnServerThread(() -> {
+                        if (!reason.isBlank()) {
+                            Bukkit.broadcastMessage(reason);
+                        }
+                        Bukkit.shutdown();
+                    }), 250, TimeUnit.MILLISECONDS);
+                }
+
                 default -> sendRpcResult(id, false, "Unsupported node bridge action: " + action);
             }
         } catch (Exception ex) {
             sendRpcResult(id, false, ex.getMessage() != null ? ex.getMessage() : "Node bridge action failed");
         }
+    }
+
+    private JsonArray collectPluginsJson() {
+        JsonArray arr = new JsonArray();
+        try {
+            for (Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
+                PluginDescriptionFile desc = plugin.getDescription();
+                JsonObject p = new JsonObject();
+                String name = desc.getName();
+                p.addProperty("id", name.toLowerCase(Locale.ROOT));
+                p.addProperty("name", name);
+                p.addProperty("version", desc.getVersion() != null ? desc.getVersion() : "unknown");
+                p.addProperty("description", desc.getDescription() != null ? desc.getDescription() : "");
+                p.addProperty("authors", String.join(", ", desc.getAuthors()));
+                try {
+                    if (plugin.getClass().getProtectionDomain() != null
+                        && plugin.getClass().getProtectionDomain().getCodeSource() != null
+                        && plugin.getClass().getProtectionDomain().getCodeSource().getLocation() != null) {
+                        URI uri = plugin.getClass().getProtectionDomain().getCodeSource().getLocation().toURI();
+                        if ("file".equalsIgnoreCase(uri.getScheme())) {
+                            p.addProperty("fileName", Path.of(uri).getFileName().toString());
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                arr.add(p);
+            }
+        } catch (Throwable ignored) {
+        }
+        return arr;
+    }
+
+    private String sanitizeJarFileName(String raw, boolean allowDisabled) {
+        String base = Path.of(raw).getFileName().toString().replaceAll("[^a-zA-Z0-9._+-]", "_");
+        if (base.isEmpty() || ".".equals(base) || "..".equals(base)) {
+            throw new IllegalArgumentException("Invalid plugin filename");
+        }
+        if (base.toLowerCase(Locale.ROOT).contains("velocitymanager-node-bridge")) {
+            throw new IllegalArgumentException("Cannot overwrite VelocityManagerNodeBridge plugin JAR via Hangar");
+        }
+        if (base.endsWith(".jar.disabled") && allowDisabled) {
+            return base;
+        }
+        if (base.endsWith(".jar.disabled")) {
+            base = base.substring(0, base.length() - ".disabled".length());
+        }
+        if (!base.endsWith(".jar")) {
+            throw new IllegalArgumentException("Plugin filename must end with .jar");
+        }
+        return base;
+    }
+
+    private Path confinePluginPath(String fileName) {
+        Path base = pluginsDirectory.toAbsolutePath().normalize();
+        Path resolved = base.resolve(fileName).normalize();
+        if (!resolved.startsWith(base)) {
+            throw new SecurityException("Plugin path escapes plugins directory");
+        }
+        return resolved;
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hash = digest.digest(bytes);
+        StringBuilder sb = new StringBuilder(hash.length * 2);
+        for (byte b : hash) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
     }
 
     private ConfigFileSpec resolveAllowedSpec(JsonObject params) {

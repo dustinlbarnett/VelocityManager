@@ -146,7 +146,8 @@ function isNodeBridgeStatusMateriallyEqual(
     prev.pluginVersion === next.pluginVersion &&
     prev.latestPluginVersion === next.latestPluginVersion &&
     prev.updateAvailable === next.updateAvailable &&
-    prev.tokenMasked === next.tokenMasked
+    prev.tokenMasked === next.tokenMasked &&
+    areRemotePluginsEqual(prev.remotePlugins ?? [], next.remotePlugins ?? [])
   );
 }
 
@@ -188,15 +189,15 @@ export class VelocityTelemetryEngine {
     lastHeartbeatAt: null,
     proxyVersion: null,
     pluginVersion: null,
-    latestPluginVersion: '0.2.3-beta',
+    latestPluginVersion: '0.3.0-beta',
     updateAvailable: false,
     remoteServerCount: 0,
     remotePlugins: [],
   };
-  private appVersion = '0.2.3-beta';
+  private appVersion = '0.3.0-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
-  private latestNodeBridgeVersion = '0.2.3-beta';
+  private latestNodeBridgeVersion = '0.3.0-beta';
 
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();
@@ -224,6 +225,8 @@ export class VelocityTelemetryEngine {
   private lastPlayersSyncAt = 0;
   private bridgeRosterHydrated = false;
   private pendingPluginRemovals: PendingPluginRemoval[] = [];
+  private nodePlugins = new Map<string, InstalledPlugin[]>();
+  private pendingNodePluginRemovals = new Map<string, PendingPluginRemoval[]>();
   private configured = false;
   private proxyConfigured = false;
   private telemetryStorage: PersistedTelemetryStorageConfig = { ...DEFAULT_TELEMETRY_STORAGE };
@@ -233,8 +236,17 @@ export class VelocityTelemetryEngine {
   private static readonly BACKEND_PROBE_INTERVAL_MS = 10_000;
   private static readonly PLAYER_ROSTER_SYNC_INTERVAL_MS = 10_000;
 
-  constructor(initialPlugins: InstalledPlugin[] = [], initialConfig?: PersistedAppConfig | null) {
+  constructor(
+    initialPlugins: InstalledPlugin[] = [],
+    initialConfig?: PersistedAppConfig | null,
+    initialNodePlugins: Record<string, InstalledPlugin[]> = {}
+  ) {
     this.plugins = initialPlugins;
+    for (const [nodeId, list] of Object.entries(initialNodePlugins)) {
+      if (Array.isArray(list) && list.length > 0) {
+        this.nodePlugins.set(nodeId, list.map((p) => ({ ...p })));
+      }
+    }
     if (initialConfig) {
       this.telemetryStorage = normalizeTelemetryStorage(initialConfig.telemetryStorage);
       this.configured = true;
@@ -601,6 +613,64 @@ export class VelocityTelemetryEngine {
     return { changed, removals: [] };
   }
 
+  public setNodePlugins(nodeId: string, plugins: InstalledPlugin[]): PluginsDelta | undefined {
+    const prev = this.nodePlugins.get(nodeId) ?? [];
+    const delta = diffPlugins(prev, plugins);
+    if (plugins.length === 0) {
+      this.nodePlugins.delete(nodeId);
+    } else {
+      this.nodePlugins.set(nodeId, plugins.map((p) => ({ ...p })));
+    }
+    return delta;
+  }
+
+  public getNodePlugins(nodeId: string): InstalledPlugin[] {
+    return (this.nodePlugins.get(nodeId) ?? []).map((p) => ({ ...p }));
+  }
+
+  public getNodePluginBySlug(nodeId: string, slug: string): InstalledPlugin | undefined {
+    const normalized = slug.trim().toLowerCase();
+    const list = this.nodePlugins.get(nodeId) ?? [];
+    const found = list.find((p) => p.slug.toLowerCase() === normalized);
+    return found ? { ...found } : undefined;
+  }
+
+  public addPendingNodePluginRemoval(
+    nodeId: string,
+    removal: PendingPluginRemoval
+  ): PendingPluginRemoval[] {
+    const prev = this.pendingNodePluginRemovals.get(nodeId) ?? [];
+    const filtered = prev.filter((r) => r.slug.toLowerCase() !== removal.slug.toLowerCase());
+    const next = [removal, ...filtered];
+    this.pendingNodePluginRemovals.set(nodeId, next);
+    return [...next];
+  }
+
+  public removePendingNodePluginRemoval(
+    nodeId: string,
+    slug: string
+  ): { changed: boolean; removals: PendingPluginRemoval[] } {
+    const prev = this.pendingNodePluginRemovals.get(nodeId) ?? [];
+    const next = prev.filter((r) => r.slug.toLowerCase() !== slug.toLowerCase());
+    const changed = next.length !== prev.length;
+    if (next.length === 0) {
+      this.pendingNodePluginRemovals.delete(nodeId);
+    } else {
+      this.pendingNodePluginRemovals.set(nodeId, next);
+    }
+    return { changed, removals: [...next] };
+  }
+
+  public clearPendingNodePluginRemovals(nodeId: string): {
+    changed: boolean;
+    removals: PendingPluginRemoval[];
+  } {
+    const prev = this.pendingNodePluginRemovals.get(nodeId) ?? [];
+    const changed = prev.length > 0;
+    this.pendingNodePluginRemovals.delete(nodeId);
+    return { changed, removals: [] };
+  }
+
   public setVelocityUpdate(status: VelocityUpdateStatus): void {
     this.velocityUpdate = status;
   }
@@ -755,6 +825,14 @@ export class VelocityTelemetryEngine {
     for (const [nodeId, entries] of this.nodeLogs.entries()) {
       nodeLogsRecord[nodeId] = [...entries];
     }
+    const nodePluginsRecord: Record<string, InstalledPlugin[]> = {};
+    for (const [nodeId, list] of this.nodePlugins.entries()) {
+      nodePluginsRecord[nodeId] = list.map((p) => ({ ...p }));
+    }
+    const pendingNodeRemovalsRecord: Record<string, PendingPluginRemoval[]> = {};
+    for (const [nodeId, list] of this.pendingNodePluginRemovals.entries()) {
+      pendingNodeRemovalsRecord[nodeId] = list.map((r) => ({ ...r }));
+    }
     return {
       appVersion: this.appVersion,
       proxyConfigured: this.proxyConfigured,
@@ -768,11 +846,13 @@ export class VelocityTelemetryEngine {
       latencyHistory: [...this.latencyHistory],
       backends: this.backends.map((b) => ({
         ...b,
-        ...(b.nodeBridge ? { nodeBridge: { ...b.nodeBridge } } : {}),
+        ...(b.nodeBridge ? { nodeBridge: { ...b.nodeBridge, remotePlugins: [...(b.nodeBridge.remotePlugins ?? [])] } } : {}),
       })),
       players: this.players.map((p) => ({ ...p })),
       plugins: this.plugins.map((p) => ({ ...p })),
       pendingPluginRemovals: this.pendingPluginRemovals.map((r) => ({ ...r })),
+      nodePlugins: nodePluginsRecord,
+      pendingNodePluginRemovals: pendingNodeRemovalsRecord,
       events: [...this.events],
       logs: [...this.logs],
       nodeLogs: nodeLogsRecord,
@@ -1331,6 +1411,8 @@ export class VelocityTelemetryEngine {
     this.backendById.delete(target.id);
     this.backendByName.delete(target.name);
     this.nodeLogs.delete(target.id);
+    this.nodePlugins.delete(target.id);
+    this.pendingNodePluginRemovals.delete(target.id);
 
     const evt = this.addEvent('node', 'warning', `Removed backend node ${target.name} from monitoring`);
     const messages: WsServerMessage[] = [
