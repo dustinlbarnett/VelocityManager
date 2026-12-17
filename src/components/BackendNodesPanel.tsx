@@ -561,9 +561,15 @@ export function BackendNodesPanel({
                       </button>
                     </td>
                     <td className="py-3.5 px-3">
-                      <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                         Velocity Proxy
-                      </span>
+                      </div>
+                      {bridge.connected && bridge.proxyVersion && (
+                        <TruncatedText
+                          text={bridge.proxyVersion}
+                          className="text-[11px] text-slate-500 max-w-[160px]"
+                        />
+                      )}
                     </td>
                     <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                       {proxyConfig.host}:{proxyConfig.port}
@@ -583,11 +589,6 @@ export function BackendNodesPanel({
                       >
                         {bridge.connected ? 'Bridge Online' : 'Awaiting Bridge'}
                       </div>
-                      {bridge.connected && bridge.proxyVersion && (
-                        <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
-                          {bridge.proxyVersion}
-                        </div>
-                      )}
                       {bridge.connected && bridge.updateAvailable ? (
                         <button
                           type="button"
@@ -679,9 +680,15 @@ export function BackendNodesPanel({
                         </button>
                       </td>
                       <td className="py-3.5 px-3">
-                        <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        <div className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           Minecraft Server
-                        </span>
+                        </div>
+                        {node.nodeBridge?.serverSoftware && (
+                          <TruncatedText
+                            text={node.nodeBridge.serverSoftware}
+                            className="text-[11px] text-slate-500 max-w-[160px]"
+                          />
+                        )}
                       </td>
                       <td className="py-3.5 px-3 font-mono tabular-nums text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                         {node.host}:{node.port}
@@ -713,11 +720,6 @@ export function BackendNodesPanel({
                         >
                           {nodeBridgeConnected ? 'Streaming Live' : 'Awaiting Node'}
                         </div>
-                        {node.nodeBridge?.serverSoftware && (
-                          <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
-                            {node.nodeBridge.serverSoftware}
-                          </div>
-                        )}
                         {nodeBridgeConnected && node.nodeBridge?.updateAvailable ? (
                           <button
                             type="button"
