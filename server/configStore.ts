@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { ConfigBackupPayload } from '../src/types/velocity.ts';
+import type { ConfigBackupPayload, LogRetentionMode } from '../src/types/velocity.ts';
 
 export interface PersistedBackendConfig {
   id: string;
@@ -38,18 +38,35 @@ export interface PersistedTelemetryStorageConfig {
   retentionHours: number;
 }
 
+export interface PersistedLogStorageConfig {
+  enabled: boolean;
+  mode: LogRetentionMode;
+  maxSizeMb: number;
+  maxAgeHours: number;
+  maxEntries: number;
+}
+
 export interface PersistedAppConfig {
   auth: PersistedAuthConfig;
   proxy: PersistedProxyConfig | null;
   backends: PersistedBackendConfig[];
   bridge?: PersistedBridgeConfig;
   telemetryStorage?: PersistedTelemetryStorageConfig;
+  logStorage?: PersistedLogStorageConfig;
   updatedAt: number;
 }
 
 export const DEFAULT_TELEMETRY_STORAGE: PersistedTelemetryStorageConfig = {
   sqliteEnabled: true,
   retentionHours: 24,
+};
+
+export const DEFAULT_LOG_STORAGE: PersistedLogStorageConfig = {
+  enabled: true,
+  mode: 'size',
+  maxSizeMb: 10,
+  maxAgeHours: 168,
+  maxEntries: 50_000,
 };
 
 export function generateBridgeToken(): string {
@@ -151,8 +168,9 @@ export async function loadAppConfig(): Promise<PersistedAppConfig | null> {
       proxy: parsed.proxy ?? null,
       backends: backendsWithTokens,
       telemetryStorage: normalizeTelemetryStorage(parsed.telemetryStorage),
+      logStorage: normalizeLogStorage(parsed.logStorage),
     };
-    if (!parsed.telemetryStorage) {
+    if (!parsed.telemetryStorage || !parsed.logStorage) {
       mutated = true;
     }
     if (!normalized.bridge?.token) {
@@ -189,6 +207,37 @@ export function normalizeTelemetryStorage(
   };
 }
 
+export function normalizeLogStorage(
+  raw?: Partial<PersistedLogStorageConfig> | null
+): PersistedLogStorageConfig {
+  const enabled =
+    raw && typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_LOG_STORAGE.enabled;
+  const mode: LogRetentionMode =
+    raw?.mode === 'size' || raw?.mode === 'age' || raw?.mode === 'count'
+      ? raw.mode
+      : DEFAULT_LOG_STORAGE.mode;
+  const rawSizeMb = Number(raw?.maxSizeMb ?? DEFAULT_LOG_STORAGE.maxSizeMb);
+  const maxSizeMb = Number.isFinite(rawSizeMb)
+    ? Math.min(Math.max(Math.trunc(rawSizeMb), 1), 1024)
+    : DEFAULT_LOG_STORAGE.maxSizeMb;
+  const rawAgeHours = Number(raw?.maxAgeHours ?? DEFAULT_LOG_STORAGE.maxAgeHours);
+  const maxAgeHours = Number.isFinite(rawAgeHours)
+    ? Math.min(Math.max(Math.trunc(rawAgeHours), 1), 8760)
+    : DEFAULT_LOG_STORAGE.maxAgeHours;
+  const rawMaxEntries = Number(raw?.maxEntries ?? DEFAULT_LOG_STORAGE.maxEntries);
+  const maxEntries = Number.isFinite(rawMaxEntries)
+    ? Math.min(Math.max(Math.trunc(rawMaxEntries), 500), 1_000_000)
+    : DEFAULT_LOG_STORAGE.maxEntries;
+
+  return {
+    enabled,
+    mode,
+    maxSizeMb,
+    maxAgeHours,
+    maxEntries,
+  };
+}
+
 function ensureBackendTokens(
   backends: PersistedBackendConfig[],
   previousBackends: PersistedBackendConfig[] = []
@@ -219,6 +268,7 @@ export function createInitialConfig(config: PersistedAppConfig): Promise<Persist
       ...config,
       backends: ensureBackendTokens(config.backends || []),
       telemetryStorage: normalizeTelemetryStorage(config.telemetryStorage),
+      logStorage: normalizeLogStorage(config.logStorage),
       bridge: config.bridge?.token
         ? config.bridge
         : {
@@ -245,6 +295,27 @@ export function updateTelemetryStorageConfig(
     const next: PersistedAppConfig = {
       ...existing,
       telemetryStorage: nextStorage,
+      updatedAt: Date.now(),
+    };
+    await writeAtomicConfig(next);
+    return next;
+  });
+}
+
+export function updateLogStorageConfig(
+  patch: Partial<PersistedLogStorageConfig>
+): Promise<PersistedAppConfig | null> {
+  return serializeWrite(async () => {
+    const existing = await loadAppConfig();
+    if (!existing) return null;
+    const current = normalizeLogStorage(existing.logStorage);
+    const nextStorage = normalizeLogStorage({
+      ...current,
+      ...patch,
+    });
+    const next: PersistedAppConfig = {
+      ...existing,
+      logStorage: nextStorage,
       updatedAt: Date.now(),
     };
     await writeAtomicConfig(next);

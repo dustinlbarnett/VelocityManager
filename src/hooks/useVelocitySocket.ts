@@ -7,6 +7,9 @@ import type {
   ConnectedPlayer,
   InstalledPlugin,
   LatencyHistoryQueryResponse,
+  LogHistoryQueryResponse,
+  LogStorageConfig,
+  LogStorageStats,
   NodeBridgeStatus,
   PlayersDelta,
   PluginsDelta,
@@ -1024,6 +1027,46 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     [requestJson]
   );
 
+  const fetchLogStorageStats = useCallback(
+    () => requestJson<LogStorageStats>('/api/stats/logs/storage'),
+    [requestJson]
+  );
+
+  const updateLogStorageConfig = useCallback(
+    (patch: Partial<LogStorageConfig>) =>
+      requestJson<{
+        ok: boolean;
+        logStorage: LogStorageConfig;
+        stats: LogStorageStats;
+      }>('/api/stats/logs/storage', {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }),
+    [requestJson]
+  );
+
+  const clearSqliteLogHistory = useCallback(
+    (targetId?: string) => {
+      const qs = targetId ? `?targetId=${encodeURIComponent(targetId)}` : '';
+      return requestJson<{ ok: boolean; deleted: number; stats: LogStorageStats }>(
+        `/api/stats/logs${qs}`,
+        { method: 'DELETE' }
+      );
+    },
+    [requestJson]
+  );
+
+  const fetchLogHistory = useCallback(
+    (targetId: string, beforeTs?: number, limit = 250) => {
+      const params = new URLSearchParams({ targetId, limit: String(limit) });
+      if (beforeTs !== undefined) {
+        params.set('beforeTs', String(beforeTs));
+      }
+      return requestJson<LogHistoryQueryResponse>(`/api/stats/logs?${params.toString()}`);
+    },
+    [requestJson]
+  );
+
   return {
     state,
     wsState,
@@ -1077,5 +1120,9 @@ export function useVelocitySocket({ enabled, token, onUnauthorized }: UseVelocit
     fetchSqliteStorageStats,
     updateSqliteStorageConfig,
     clearSqliteLatencyHistory,
+    fetchLogStorageStats,
+    updateLogStorageConfig,
+    clearSqliteLogHistory,
+    fetchLogHistory,
   };
 }

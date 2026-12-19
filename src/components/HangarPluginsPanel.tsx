@@ -74,10 +74,35 @@ function formatCompactNumber(num: number): string {
   return String(num);
 }
 
-function PluginAvatar({ url, name }: { url: string | null; name: string }) {
-  const [failed, setFailed] = useState(false);
+const ALLOWED_AVATAR_HOSTS = new Set([
+  'hangarcdn.papermc.io',
+  'hangar.papermc.io',
+  'cdn.modrinth.com',
+]);
 
-  if (!url || failed) {
+function resolveLocalAvatarSrc(url: string | null): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/hangar/avatar?')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' && ALLOWED_AVATAR_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return `/api/hangar/avatar?url=${encodeURIComponent(parsed.toString())}`;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function PluginAvatar({ url, name }: { url: string | null; name: string }) {
+  const src = resolveLocalAvatarSrc(url);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  if (!src || failedSrc === src) {
     return (
       <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 flex items-center justify-center text-sm font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
         {name.slice(0, 2).toUpperCase()}
@@ -87,10 +112,9 @@ function PluginAvatar({ url, name }: { url: string | null; name: string }) {
 
   return (
     <img
-      src={url}
+      src={src}
       alt={`${name} plugin icon`}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       className="w-10 h-10 object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 shrink-0"
     />
   );

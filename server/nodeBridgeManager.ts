@@ -99,7 +99,7 @@ export class BackendNodeBridgeManager {
   public getStatusSnapshot(
     nodeId: string,
     tokenMasked: string,
-    latestPluginVersion = '0.3.0-beta'
+    latestPluginVersion = '0.4.0-beta'
   ): NodeBridgeStatus {
     const conn = this.connections.get(nodeId);
     const connected = Boolean(

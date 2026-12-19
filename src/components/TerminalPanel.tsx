@@ -4,6 +4,7 @@ import type {
   BackendServer,
   ConsoleLogEntry,
   ConsoleLogLevel,
+  LogHistoryQueryResponse,
   ProxyStatus,
 } from '../types/velocity';
 
@@ -19,6 +20,7 @@ interface TerminalPanelProps {
   onRunNodeCommand: (nodeId: string, command: string) => Promise<unknown>;
   onClearNodeLogs: (nodeId: string) => Promise<unknown>;
   onOpenNodePairing: (nodeId: string) => void;
+  onLoadOlderLogs?: (targetId: string, beforeTs?: number) => Promise<LogHistoryQueryResponse>;
 }
 
 const LOCAL_QUICK_COMMANDS = [
@@ -60,6 +62,7 @@ export function TerminalPanel({
   onRunNodeCommand,
   onClearNodeLogs,
   onOpenNodePairing,
+  onLoadOlderLogs,
 }: TerminalPanelProps) {
   const [selectedTargetId, setSelectedTargetId] = useState<string>('proxy');
   const [commandInput, setCommandInput] = useState('');
@@ -69,6 +72,9 @@ export function TerminalPanel({
   const [search, setSearch] = useState('');
   const [followOutput, setFollowOutput] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [olderLogsByTarget, setOlderLogsByTarget] = useState<Record<string, ConsoleLogEntry[]>>({});
+  const [hasMoreByTarget, setHasMoreByTarget] = useState<Record<string, boolean>>({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   const logViewportRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -85,11 +91,67 @@ export function TerminalPanel({
   );
 
   const isProxyTarget = selectedBackend === null;
+  const activeStorageTargetId = selectedBackend ? selectedBackend.id : '__proxy__';
   const activeNodeConnected = Boolean(selectedBackend?.nodeBridge?.connected);
-  const activeLogs = useMemo(
+  const liveLogs = useMemo(
     () => (selectedBackend ? nodeLogs[selectedBackend.id] ?? [] : logs),
     [selectedBackend, nodeLogs, logs]
   );
+
+  const activeLogs = useMemo(() => {
+    const older = olderLogsByTarget[activeStorageTargetId];
+    if (!older || older.length === 0) return liveLogs;
+    const seen = new Set<string>();
+    const merged: ConsoleLogEntry[] = [];
+    for (const entry of older) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        merged.push(entry);
+      }
+    }
+    for (const entry of liveLogs) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        merged.push(entry);
+      }
+    }
+    merged.sort((a, b) => a.timestamp - b.timestamp);
+    return merged;
+  }, [activeStorageTargetId, liveLogs, olderLogsByTarget]);
+
+  const canLoadOlder =
+    Boolean(onLoadOlderLogs) &&
+    hasMoreByTarget[activeStorageTargetId] !== false;
+
+  const handleLoadOlderLogs = async () => {
+    if (!onLoadOlderLogs || loadingOlder) return;
+    setLoadingOlder(true);
+    setFollowOutput(false);
+    const viewport = logViewportRef.current;
+    const prevScrollHeight = viewport?.scrollHeight ?? 0;
+    const prevScrollTop = viewport?.scrollTop ?? 0;
+    try {
+      const oldestTimestamp = activeLogs.length > 0 ? activeLogs[0].timestamp : undefined;
+      const res = await onLoadOlderLogs(activeStorageTargetId, oldestTimestamp);
+      setHasMoreByTarget((prev) => ({ ...prev, [activeStorageTargetId]: res.hasMore }));
+      if (res.entries.length > 0) {
+        setOlderLogsByTarget((prev) => {
+          const existing = prev[activeStorageTargetId] ?? [];
+          const seen = new Set(existing.map((e) => e.id));
+          const combined = [...res.entries.filter((e) => !seen.has(e.id)), ...existing];
+          combined.sort((a, b) => a.timestamp - b.timestamp);
+          return { ...prev, [activeStorageTargetId]: combined };
+        });
+        requestAnimationFrame(() => {
+          if (viewport) {
+            viewport.scrollTop = viewport.scrollHeight - prevScrollHeight + prevScrollTop;
+          }
+        });
+      }
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const quickCommands = isProxyTarget
     ? bridgeConnected
@@ -433,7 +495,20 @@ export function TerminalPanel({
               )}
             </div>
           ) : (
-            filteredLogs.map((entry) => (
+            <>
+              {canLoadOlder && (
+                <div className="pb-2 mb-1 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingOlder}
+                    onClick={() => void handleLoadOlderLogs()}
+                    className="px-3 py-1 text-[11px] font-sans font-medium bg-white dark:bg-[#111724] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {loadingOlder ? 'Loading earlier logs...' : 'Load earlier logs from SQLite'}
+                  </button>
+                </div>
+              )}
+              {filteredLogs.map((entry) => (
               <div
                 key={entry.id}
                 className="flex items-start gap-2.5 px-2 py-0.5 hover:bg-slate-200/50 dark:hover:bg-slate-900/60"
@@ -459,7 +534,8 @@ export function TerminalPanel({
                   {entry.message}
                 </span>
               </div>
-            ))
+              ))}
+            </>
           )}
         </div>
 

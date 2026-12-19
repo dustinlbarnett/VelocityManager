@@ -18,6 +18,7 @@ import {
   checkAllPluginUpdates,
   clearAllPendingPluginActions,
   deleteNodePluginsStorage,
+  fetchHangarAvatar,
   getAllNodePluginManifests,
   getHangarProjectVersionsWithReleases,
   getInstalledPlugins,
@@ -34,19 +35,22 @@ import { RateLimitedTelemetryScheduler } from './server/telemetryScheduler.ts';
 import {
   buildConfigBackup,
   createInitialConfig,
+  DEFAULT_LOG_STORAGE,
   DEFAULT_TELEMETRY_STORAGE,
   loadAppConfig,
   maskBridgeToken,
+  normalizeLogStorage,
   normalizeTelemetryStorage,
   type PersistedAppConfig,
   rotateBridgeToken,
   rotateNodeBridgeToken,
   SetupAlreadyCompletedError,
+  updateLogStorageConfig,
   updatePersistedProxyAndBackends,
   updateTelemetryStorageConfig,
   validateAndNormalizeBackup,
 } from './server/configStore.ts';
-import { StatsDatabase } from './server/statsDb.ts';
+import { type ConsoleLogRecordInput, StatsDatabase } from './server/statsDb.ts';
 import { VelocityBridgeManager } from './server/bridgeManager.ts';
 import { BackendNodeBridgeManager } from './server/nodeBridgeManager.ts';
 import {
@@ -131,7 +135,7 @@ async function bootstrap() {
   const hasPrebuiltNodeJar = fsSync.existsSync(PREBUILT_NODE_BRIDGE_JAR_PATH);
   const appVersion = readAppVersionFromPackageJson(
     path.resolve(process.cwd(), 'package.json'),
-    '0.3.0-beta'
+    '0.4.0-beta'
   );
   const latestBridgePluginVersion = appVersion;
   const latestNodeBridgeVersion = appVersion;
@@ -160,6 +164,9 @@ async function bootstrap() {
   const getStorageConfig = () =>
     normalizeTelemetryStorage(persistedConfig?.telemetryStorage ?? DEFAULT_TELEMETRY_STORAGE);
 
+  const getLogStorageConfig = () =>
+    normalizeLogStorage(persistedConfig?.logStorage ?? DEFAULT_LOG_STORAGE);
+
   const pruneStatsIfEnabled = () => {
     const cfg = getStorageConfig();
     if (!cfg.sqliteEnabled) return;
@@ -168,6 +175,58 @@ async function bootstrap() {
       statsDb.pruneOlderThan(cutoff);
     } catch (err) {
       console.error('SQLite stats prune error:', err);
+    }
+  };
+
+  let pendingLogInserts: ConsoleLogRecordInput[] = [];
+  let logFlushTimer: NodeJS.Timeout | null = null;
+  let logBytesSinceLastPrune = 0;
+
+  const pruneLogsIfEnabled = () => {
+    const cfg = getLogStorageConfig();
+    if (!cfg.enabled) return;
+    try {
+      statsDb.pruneLogs(cfg);
+      logBytesSinceLastPrune = 0;
+    } catch (err) {
+      console.error('SQLite log prune error:', err);
+    }
+  };
+
+  const flushPendingLogs = () => {
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = null;
+    }
+    if (pendingLogInserts.length === 0) return;
+    const batch = pendingLogInserts;
+    pendingLogInserts = [];
+    if (!getLogStorageConfig().enabled) return;
+    try {
+      const insertedBytes = statsDb.recordConsoleLogBatch(batch);
+      logBytesSinceLastPrune += insertedBytes;
+      // Trigger early pruning when busy consoles push > 512 KB since last check
+      if (logBytesSinceLastPrune >= 512 * 1024) {
+        pruneLogsIfEnabled();
+      }
+    } catch (err) {
+      console.error('SQLite log batch record error:', err);
+    }
+  };
+
+  const enqueueLogForPersistence = (entry: ConsoleLogRecordInput) => {
+    if (!persistedConfig || !getLogStorageConfig().enabled) return;
+    pendingLogInserts.push(entry);
+    if (pendingLogInserts.length >= 100) {
+      flushPendingLogs();
+      return;
+    }
+    if (!logFlushTimer) {
+      logFlushTimer = setTimeout(() => {
+        logFlushTimer = null;
+        flushPendingLogs();
+      }, 150);
+      logFlushTimer.unref?.();
     }
   };
 
@@ -185,6 +244,26 @@ async function bootstrap() {
       console.error('Failed to hydrate latency history from SQLite:', err);
     }
   }
+
+  if (persistedConfig && getLogStorageConfig().enabled) {
+    try {
+      pruneLogsIfEnabled();
+      const recentProxyLogs = statsDb.getRecentLogs('__proxy__', 250);
+      if (recentProxyLogs.length > 0) {
+        engine.hydrateLogs(recentProxyLogs);
+      }
+      for (const b of persistedConfig.backends) {
+        const recentNodeLogs = statsDb.getRecentLogs(b.id, 250);
+        if (recentNodeLogs.length > 0) {
+          engine.hydrateNodeLogs(b.id, recentNodeLogs);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to hydrate console logs from SQLite:', err);
+    }
+  }
+
+  engine.setLogPersistenceListener(enqueueLogForPersistence);
 
   const buildCurrentBridgeStatus = (req?: express.Request) =>
     bridgeManager.getStatusSnapshot({
@@ -799,6 +878,7 @@ async function bootstrap() {
       if (now - lastPruneAt >= 10 * 60_000) {
         lastPruneAt = now;
         pruneStatsIfEnabled();
+        pruneLogsIfEnabled();
       }
 
       if (hasAuthenticatedClients()) {
@@ -1562,6 +1642,187 @@ async function bootstrap() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to clear SQLite latency history',
+      });
+    }
+  });
+
+  // SQLite console log history & retention settings endpoints
+  app.get('/api/stats/logs/storage', requireAuth, (_req, res) => {
+    try {
+      flushPendingLogs();
+      res.json(statsDb.getLogStorageStats(getLogStorageConfig()));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to inspect SQLite log storage',
+      });
+    }
+  });
+
+  app.put('/api/stats/logs/storage', requireAuth, async (req, res) => {
+    try {
+      flushPendingLogs();
+      const patch: Partial<{
+        enabled: boolean;
+        mode: 'size' | 'age' | 'count';
+        maxSizeMb: number;
+        maxAgeHours: number;
+        maxEntries: number;
+      }> = {};
+
+      if (req.body?.enabled !== undefined) {
+        if (typeof req.body.enabled !== 'boolean') {
+          res.status(400).json({ error: 'enabled must be a boolean' });
+          return;
+        }
+        patch.enabled = req.body.enabled;
+      }
+
+      if (req.body?.mode !== undefined) {
+        if (!['size', 'age', 'count'].includes(req.body.mode)) {
+          res.status(400).json({ error: 'mode must be "size", "age", or "count"' });
+          return;
+        }
+        patch.mode = req.body.mode;
+      }
+
+      if (req.body?.maxSizeMb !== undefined) {
+        const parsed = Number(req.body.maxSizeMb);
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1024) {
+          res.status(400).json({ error: 'maxSizeMb must be between 1 and 1024 MB' });
+          return;
+        }
+        patch.maxSizeMb = Math.trunc(parsed);
+      }
+
+      if (req.body?.maxAgeHours !== undefined) {
+        const parsed = Number(req.body.maxAgeHours);
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 8760) {
+          res.status(400).json({ error: 'maxAgeHours must be between 1 and 8760 hours' });
+          return;
+        }
+        patch.maxAgeHours = Math.trunc(parsed);
+      }
+
+      if (req.body?.maxEntries !== undefined) {
+        const parsed = Number(req.body.maxEntries);
+        if (!Number.isFinite(parsed) || parsed < 500 || parsed > 1_000_000) {
+          res.status(400).json({ error: 'maxEntries must be between 500 and 1,000,000 entries' });
+          return;
+        }
+        patch.maxEntries = Math.trunc(parsed);
+      }
+
+      const updated = await updateLogStorageConfig(patch);
+      if (!updated) {
+        res.status(409).json({ error: 'Initial setup required' });
+        return;
+      }
+      persistedConfig = updated;
+      const nextCfg = normalizeLogStorage(updated.logStorage);
+      engine.setLogStorageConfig(nextCfg);
+
+      if (nextCfg.enabled) {
+        pruneLogsIfEnabled();
+      } else {
+        pendingLogInserts = [];
+      }
+
+      const policyLabel =
+        nextCfg.mode === 'size'
+          ? `${nextCfg.maxSizeMb} MB max size`
+          : nextCfg.mode === 'age'
+          ? `${nextCfg.maxAgeHours}h max age`
+          : `${nextCfg.maxEntries.toLocaleString()} max entries`;
+
+      const evt = engine.addEvent(
+        'proxy',
+        'info',
+        nextCfg.enabled
+          ? `SQLite console log history enabled (${policyLabel})`
+          : 'SQLite console log persistence paused — keeping 250 lines in memory only'
+      );
+      broadcast({ type: 'state:init', payload: engine.getState() });
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      res.json({
+        ok: true,
+        logStorage: nextCfg,
+        stats: statsDb.getLogStorageStats(nextCfg),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update log storage settings',
+      });
+    }
+  });
+
+  app.get('/api/stats/logs', requireAuth, (req, res) => {
+    try {
+      flushPendingLogs();
+      const targetId =
+        typeof req.query.targetId === 'string' && req.query.targetId.trim()
+          ? req.query.targetId.trim()
+          : '__proxy__';
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(targetId)) {
+        res.status(400).json({ error: 'Invalid targetId parameter' });
+        return;
+      }
+      if (targetId !== '__proxy__' && !engine.hasBackend(targetId)) {
+        res.status(404).json({ error: 'Server not found' });
+        return;
+      }
+      const rawLimit = Number(req.query.limit ?? 250);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000)
+        : 250;
+      const rawBeforeTs =
+        typeof req.query.beforeTs === 'string' && req.query.beforeTs.trim()
+          ? Number(req.query.beforeTs)
+          : undefined;
+      const beforeTs =
+        rawBeforeTs !== undefined && Number.isFinite(rawBeforeTs) ? rawBeforeTs : undefined;
+
+      res.json(statsDb.queryLogHistory({ targetId, beforeTs, limit }));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to query persisted log history',
+      });
+    }
+  });
+
+  app.delete('/api/stats/logs', requireAuth, (req, res) => {
+    try {
+      flushPendingLogs();
+      const targetId =
+        typeof req.query.targetId === 'string' && req.query.targetId.trim()
+          ? req.query.targetId.trim()
+          : 'all';
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(targetId)) {
+        res.status(400).json({ error: 'Invalid targetId parameter' });
+        return;
+      }
+      const deleted = statsDb.clearLogHistory(targetId);
+      const evt = engine.addEvent(
+        'proxy',
+        'warning',
+        targetId === 'all'
+          ? `Cleared all persisted SQLite console logs (${deleted} ${deleted === 1 ? 'entry' : 'entries'})`
+          : `Cleared persisted SQLite console logs for "${targetId}" (${deleted} ${deleted === 1 ? 'entry' : 'entries'})`
+      );
+      broadcast({ type: 'event:new', payload: evt });
+      const latestLog = engine.getLatestLog();
+      if (latestLog) broadcast({ type: 'log:new', payload: latestLog });
+
+      res.json({
+        ok: true,
+        deleted,
+        stats: statsDb.getLogStorageStats(getLogStorageConfig()),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to clear persisted console logs',
       });
     }
   });
@@ -2537,6 +2798,27 @@ async function bootstrap() {
     }
   });
 
+  app.get('/api/hangar/avatar', requireAuth, async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+    try {
+      const { contentType, data } = await fetchHangarAvatar(rawUrl);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Length', String(data.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.status(200).send(data);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch plugin avatar';
+      const status =
+        message.includes('Disallowed') || message.includes('Unsupported') ? 400 : 502;
+      res.status(status).end();
+    }
+  });
+
   // Per-server Minecraft plugins lifecycle (local storage + live Node Bridge push to server plugins/)
   app.post('/api/nodes/:id/plugins/install', requireAuth, async (req, res) => {
     const backend = engine.getBackendById(req.params.id);
@@ -3214,6 +3496,8 @@ async function bootstrap() {
       clearTimeout(heartbeatTimer);
       heartbeatTimer = null;
     }
+    engine.setLogPersistenceListener(null);
+    flushPendingLogs();
     engine.dispose();
     statsDb.close();
     for (const client of wss.clients) {

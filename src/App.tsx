@@ -184,6 +184,10 @@ export default function App() {
     fetchSqliteStorageStats,
     updateSqliteStorageConfig,
     clearSqliteLatencyHistory,
+    fetchLogStorageStats,
+    updateLogStorageConfig,
+    clearSqliteLogHistory,
+    fetchLogHistory,
   } = useVelocitySocket({
     enabled: isConfigured && isAuthenticated,
     token: isConfigured ? authToken : null,
@@ -764,6 +768,7 @@ export default function App() {
                   bridge={state.bridge}
                   latestNodeBridgeVersion={state.latestNodeBridgeVersion}
                   telemetryStorage={state.telemetryStorage}
+                  logStorage={state.logStorage}
                   onProbeNow={probeNow}
                   onSetMonitoringPaused={setMonitoringPaused}
                   onDownloadBackup={downloadConfigBackup}
@@ -771,6 +776,9 @@ export default function App() {
                   onFetchSqliteStats={fetchSqliteStorageStats}
                   onUpdateSqliteStorage={updateSqliteStorageConfig}
                   onClearSqliteHistory={clearSqliteLatencyHistory}
+                  onFetchLogStats={fetchLogStorageStats}
+                  onUpdateLogStorage={updateLogStorageConfig}
+                  onClearLogHistory={clearSqliteLogHistory}
                 />
               ) : (
                 <TerminalPanel
@@ -785,6 +793,7 @@ export default function App() {
                   onRunNodeCommand={sendNodeConsoleCommand}
                   onClearNodeLogs={clearNodeConsoleLogs}
                   onOpenNodePairing={(nodeId) => openNodeDetail(nodeId, 'bridge')}
+                  onLoadOlderLogs={fetchLogHistory}
                 />
               )}
             </Suspense>

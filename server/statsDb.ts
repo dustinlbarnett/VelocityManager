@@ -1,7 +1,14 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import type { LatencyPoint, SqliteStorageStats } from '../src/types/velocity.ts';
+import type {
+  ConsoleLogEntry,
+  ConsoleLogLevel,
+  LatencyPoint,
+  LogStorageConfig,
+  LogStorageStats,
+  SqliteStorageStats,
+} from '../src/types/velocity.ts';
 
 export type StatsServerType = 'proxy' | 'minecraft';
 
@@ -21,6 +28,18 @@ export interface ServerMetricInput {
   metricValue: number;
   timestamp: number;
 }
+
+export interface ConsoleLogRecordInput {
+  id: string;
+  targetId: string;
+  targetType: StatsServerType;
+  timestamp: number;
+  level: ConsoleLogLevel;
+  source: string;
+  message: string;
+}
+
+const LOG_ROW_OVERHEAD_BYTES = 128;
 
 export interface LatencySeriesQueryResult {
   serverId: string;
@@ -61,6 +80,14 @@ export class StatsDatabase {
   private clearByServerStmt: StatementSync | null = null;
   private clearAllStmt: StatementSync | null = null;
   private storageStatsStmt: StatementSync | null = null;
+  private insertConsoleLogStmt: StatementSync | null = null;
+  private recentLogsByTargetStmt: StatementSync | null = null;
+  private olderLogsByTargetStmt: StatementSync | null = null;
+  private logStatsStmt: StatementSync | null = null;
+  private pruneLogsByAgeStmt: StatementSync | null = null;
+  private deleteOldestLogsBatchStmt: StatementSync | null = null;
+  private clearLogsByTargetStmt: StatementSync | null = null;
+  private clearAllLogsStmt: StatementSync | null = null;
 
   public init(): void {
     if (this.db) return;
@@ -99,6 +126,23 @@ export class StatsDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_metrics_lookup
         ON server_metrics (server_id, metric_name, timestamp DESC);
+
+      CREATE TABLE IF NOT EXISTS console_logs (
+        id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        level TEXT NOT NULL,
+        source TEXT NOT NULL,
+        message TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_console_logs_target_ts
+        ON console_logs (target_id, timestamp DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_console_logs_ts
+        ON console_logs (timestamp ASC);
     `);
 
     this.insertLatencyStmt = db.prepare(
@@ -173,6 +217,44 @@ export class StatsDatabase {
          MAX(timestamp) AS newestTimestamp
        FROM latency_samples`
     );
+    this.insertConsoleLogStmt = db.prepare(
+      `INSERT OR IGNORE INTO console_logs (id, target_id, target_type, timestamp, level, source, message, size_bytes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    this.recentLogsByTargetStmt = db.prepare(
+      `SELECT id, timestamp, level, source, message
+       FROM console_logs
+       WHERE target_id = ?
+       ORDER BY timestamp DESC, rowid DESC
+       LIMIT ?`
+    );
+    this.olderLogsByTargetStmt = db.prepare(
+      `SELECT id, timestamp, level, source, message
+       FROM console_logs
+       WHERE target_id = ? AND timestamp < ?
+       ORDER BY timestamp DESC, rowid DESC
+       LIMIT ?`
+    );
+    this.logStatsStmt = db.prepare(
+      `SELECT
+         COUNT(*) AS logCount,
+         COUNT(DISTINCT target_id) AS targetCount,
+         COALESCE(SUM(size_bytes), 0) AS logSizeBytes,
+         MIN(timestamp) AS oldestTimestamp,
+         MAX(timestamp) AS newestTimestamp
+       FROM console_logs`
+    );
+    this.pruneLogsByAgeStmt = db.prepare(
+      `DELETE FROM console_logs WHERE timestamp < ?`
+    );
+    this.deleteOldestLogsBatchStmt = db.prepare(
+      `DELETE FROM console_logs
+       WHERE rowid IN (
+         SELECT rowid FROM console_logs ORDER BY timestamp ASC, rowid ASC LIMIT ?
+       )`
+    );
+    this.clearLogsByTargetStmt = db.prepare(`DELETE FROM console_logs WHERE target_id = ?`);
+    this.clearAllLogsStmt = db.prepare(`DELETE FROM console_logs`);
 
     this.db = db;
   }
@@ -389,6 +471,238 @@ export class StatsDatabase {
     return deleted;
   }
 
+  public recordConsoleLogBatch(entries: ConsoleLogRecordInput[]): number {
+    if (entries.length === 0) return 0;
+    const db = this.ensureDb();
+    const stmt = this.insertConsoleLogStmt;
+    if (!stmt) return 0;
+
+    let insertedBytes = 0;
+    db.exec('BEGIN');
+    try {
+      for (const entry of entries) {
+        const targetId = entry.targetId.slice(0, 64);
+        const source = entry.source.slice(0, 64);
+        const message = entry.message.slice(0, 4000);
+        const sizeBytes =
+          LOG_ROW_OVERHEAD_BYTES +
+          Buffer.byteLength(targetId, 'utf8') +
+          Buffer.byteLength(source, 'utf8') +
+          Buffer.byteLength(message, 'utf8');
+        const info = stmt.run(
+          entry.id.slice(0, 64),
+          targetId,
+          entry.targetType,
+          Math.trunc(entry.timestamp),
+          entry.level.slice(0, 12),
+          source,
+          message,
+          sizeBytes
+        );
+        if (Number(info.changes ?? 0) > 0) {
+          insertedBytes += sizeBytes;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+    return insertedBytes;
+  }
+
+  public getRecentLogs(targetId: string, limit = 250): ConsoleLogEntry[] {
+    this.ensureDb();
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 1000);
+    const rows = (this.recentLogsByTargetStmt?.all(targetId.slice(0, 64), safeLimit) ?? []) as Array<{
+      id: string;
+      timestamp: number;
+      level: ConsoleLogLevel;
+      source: string;
+      message: string;
+    }>;
+    rows.reverse();
+    return rows.map((row) => ({
+      id: String(row.id),
+      timestamp: Number(row.timestamp),
+      level: row.level,
+      source: String(row.source),
+      message: String(row.message),
+    }));
+  }
+
+  public queryLogHistory(options: {
+    targetId: string;
+    beforeTs?: number;
+    limit?: number;
+  }): { targetId: string; entries: ConsoleLogEntry[]; hasMore: boolean } {
+    this.ensureDb();
+    const targetId = options.targetId.trim().slice(0, 64) || '__proxy__';
+    const safeLimit = Math.min(Math.max(Math.trunc(options.limit ?? 250), 1), 1000);
+    const fetchLimit = safeLimit + 1;
+    const rows = (
+      typeof options.beforeTs === 'number' && Number.isFinite(options.beforeTs)
+        ? this.olderLogsByTargetStmt?.all(targetId, Math.trunc(options.beforeTs), fetchLimit) ?? []
+        : this.recentLogsByTargetStmt?.all(targetId, fetchLimit) ?? []
+    ) as Array<{
+      id: string;
+      timestamp: number;
+      level: ConsoleLogLevel;
+      source: string;
+      message: string;
+    }>;
+
+    const hasMore = rows.length > safeLimit;
+    const slice = hasMore ? rows.slice(0, safeLimit) : rows;
+    slice.reverse();
+
+    return {
+      targetId,
+      entries: slice.map((row) => ({
+        id: String(row.id),
+        timestamp: Number(row.timestamp),
+        level: row.level,
+        source: String(row.source),
+        message: String(row.message),
+      })),
+      hasMore,
+    };
+  }
+
+  public pruneLogs(config: LogStorageConfig): { deletedLogs: number } {
+    const db = this.ensureDb();
+    if (config.mode === 'age') {
+      const cutoff = Date.now() - Math.max(1, config.maxAgeHours) * 3_600_000;
+      const deletedLogs = Number(this.pruneLogsByAgeStmt?.run(cutoff).changes ?? 0);
+      return { deletedLogs };
+    }
+
+    if (config.mode === 'count') {
+      const statsRow = this.logStatsStmt?.get() as { logCount: number } | undefined;
+      const count = Number(statsRow?.logCount || 0);
+      const maxEntries = Math.max(500, Math.trunc(config.maxEntries));
+      if (count <= maxEntries) return { deletedLogs: 0 };
+
+      let remainingToDelete = count - maxEntries;
+      let deletedLogs = 0;
+      db.exec('BEGIN');
+      try {
+        while (remainingToDelete > 0) {
+          const batchSize = Math.min(remainingToDelete, 2000);
+          const changes = Number(this.deleteOldestLogsBatchStmt?.run(batchSize).changes ?? 0);
+          if (changes === 0) break;
+          deletedLogs += changes;
+          remainingToDelete -= changes;
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback failure
+        }
+        throw err;
+      }
+      return { deletedLogs };
+    }
+
+    // Default: size-based retention (prunes down to 90% of cap for hysteresis)
+    const maxBytes = Math.max(1, config.maxSizeMb) * 1024 * 1024;
+    const statsRow = this.logStatsStmt?.get() as { logSizeBytes: number } | undefined;
+    let totalBytes = Number(statsRow?.logSizeBytes || 0);
+    if (totalBytes <= maxBytes) return { deletedLogs: 0 };
+
+    const targetBytes = Math.floor(maxBytes * 0.9);
+    let deletedLogs = 0;
+    const maxIterations = 250;
+
+    db.exec('BEGIN');
+    try {
+      for (let i = 0; i < maxIterations && totalBytes > targetBytes; i += 1) {
+        const changes = Number(this.deleteOldestLogsBatchStmt?.run(1000).changes ?? 0);
+        if (changes === 0) break;
+        deletedLogs += changes;
+        const refreshed = this.logStatsStmt?.get() as { logSizeBytes: number } | undefined;
+        totalBytes = Number(refreshed?.logSizeBytes || 0);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    }
+
+    if (deletedLogs >= 5000) {
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        // non-fatal checkpoint failure
+      }
+    }
+    return { deletedLogs };
+  }
+
+  public clearLogHistory(targetId?: string): number {
+    const db = this.ensureDb();
+    let deleted = 0;
+    if (targetId && targetId !== 'all') {
+      deleted = Number(this.clearLogsByTargetStmt?.run(targetId.slice(0, 64)).changes ?? 0);
+    } else {
+      deleted = Number(this.clearAllLogsStmt?.run().changes ?? 0);
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
+    }
+    return deleted;
+  }
+
+  private readDbSizeBytes(): number {
+    let dbSizeBytes = 0;
+    try {
+      dbSizeBytes += fsSync.statSync(DB_PATH).size;
+    } catch {
+      // ignore
+    }
+    try {
+      dbSizeBytes += fsSync.statSync(`${DB_PATH}-wal`).size;
+    } catch {
+      // ignore if no WAL sidecar
+    }
+    return dbSizeBytes;
+  }
+
+  public getLogStorageStats(config: LogStorageConfig): LogStorageStats {
+    this.ensureDb();
+    const row = this.logStatsStmt?.get() as {
+      logCount: number;
+      targetCount: number;
+      logSizeBytes: number;
+      oldestTimestamp: number | null;
+      newestTimestamp: number | null;
+    };
+
+    return {
+      ...config,
+      logCount: Number(row?.logCount || 0),
+      targetCount: Number(row?.targetCount || 0),
+      logSizeBytes: Number(row?.logSizeBytes || 0),
+      dbSizeBytes: this.readDbSizeBytes(),
+      oldestTimestamp:
+        row?.oldestTimestamp !== null && row?.oldestTimestamp !== undefined
+          ? Number(row.oldestTimestamp)
+          : null,
+      newestTimestamp:
+        row?.newestTimestamp !== null && row?.newestTimestamp !== undefined
+          ? Number(row.newestTimestamp)
+          : null,
+    };
+  }
+
   public getStorageStats(config: {
     sqliteEnabled: boolean;
     retentionHours: number;
@@ -401,24 +715,12 @@ export class StatsDatabase {
       newestTimestamp: number | null;
     };
 
-    let dbSizeBytes = 0;
-    try {
-      dbSizeBytes += fsSync.statSync(DB_PATH).size;
-    } catch {
-      // ignore
-    }
-    try {
-      dbSizeBytes += fsSync.statSync(`${DB_PATH}-wal`).size;
-    } catch {
-      // ignore if no WAL sidecar
-    }
-
     return {
       sqliteEnabled: config.sqliteEnabled,
       retentionHours: config.retentionHours,
       sampleCount: Number(row?.sampleCount || 0),
       serverCount: Number(row?.serverCount || 0),
-      dbSizeBytes,
+      dbSizeBytes: this.readDbSizeBytes(),
       oldestTimestamp: row?.oldestTimestamp !== null && row?.oldestTimestamp !== undefined ? Number(row.oldestTimestamp) : null,
       newestTimestamp: row?.newestTimestamp !== null && row?.newestTimestamp !== undefined ? Number(row.newestTimestamp) : null,
     };
@@ -445,6 +747,14 @@ export class StatsDatabase {
       this.clearByServerStmt = null;
       this.clearAllStmt = null;
       this.storageStatsStmt = null;
+      this.insertConsoleLogStmt = null;
+      this.recentLogsByTargetStmt = null;
+      this.olderLogsByTargetStmt = null;
+      this.logStatsStmt = null;
+      this.pruneLogsByAgeStmt = null;
+      this.deleteOldestLogsBatchStmt = null;
+      this.clearLogsByTargetStmt = null;
+      this.clearAllLogsStmt = null;
     }
   }
 }

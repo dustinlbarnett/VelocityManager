@@ -27,14 +27,17 @@ import type {
 } from './bridgeManager.ts';
 import type { NodeRpcResponse } from './nodeBridgeManager.ts';
 import {
+  DEFAULT_LOG_STORAGE,
   DEFAULT_TELEMETRY_STORAGE,
+  normalizeLogStorage,
   normalizeTelemetryStorage,
   type PersistedAppConfig,
   type PersistedBackendConfig,
+  type PersistedLogStorageConfig,
   type PersistedProxyConfig,
   type PersistedTelemetryStorageConfig,
 } from './configStore.ts';
-import type { LatencySampleInput } from './statsDb.ts';
+import type { ConsoleLogRecordInput, LatencySampleInput } from './statsDb.ts';
 import { pingMinecraftServer, validateTargetHost } from './mcPing.ts';
 
 function round1(val: number): number {
@@ -189,15 +192,15 @@ export class VelocityTelemetryEngine {
     lastHeartbeatAt: null,
     proxyVersion: null,
     pluginVersion: null,
-    latestPluginVersion: '0.3.0-beta',
+    latestPluginVersion: '0.4.0-beta',
     updateAvailable: false,
     remoteServerCount: 0,
     remotePlugins: [],
   };
-  private appVersion = '0.3.0-beta';
+  private appVersion = '0.4.0-beta';
   private nodeBridgeUrl = '';
   private hasPrebuiltNodeJar = false;
-  private latestNodeBridgeVersion = '0.3.0-beta';
+  private latestNodeBridgeVersion = '0.4.0-beta';
 
   private backends: BackendServer[] = [];
   private backendById = new Map<string, BackendServer>();
@@ -230,6 +233,8 @@ export class VelocityTelemetryEngine {
   private configured = false;
   private proxyConfigured = false;
   private telemetryStorage: PersistedTelemetryStorageConfig = { ...DEFAULT_TELEMETRY_STORAGE };
+  private logStorage: PersistedLogStorageConfig = { ...DEFAULT_LOG_STORAGE };
+  private logPersistListener: ((entry: ConsoleLogRecordInput) => void) | null = null;
 
   private static readonly MIN_PROXY_PROBE_INTERVAL_MS = 5_000;
   private static readonly MAX_PROXY_PROBE_INTERVAL_MS = 30_000;
@@ -249,6 +254,7 @@ export class VelocityTelemetryEngine {
     }
     if (initialConfig) {
       this.telemetryStorage = normalizeTelemetryStorage(initialConfig.telemetryStorage);
+      this.logStorage = normalizeLogStorage(initialConfig.logStorage);
       this.configured = true;
       if (initialConfig.proxy) {
         this.proxyConfigured = true;
@@ -529,9 +535,33 @@ export class VelocityTelemetryEngine {
     return { ...this.telemetryStorage };
   }
 
+  public setLogStorageConfig(config: PersistedLogStorageConfig): void {
+    this.logStorage = normalizeLogStorage(config);
+  }
+
+  public getLogStorageConfig(): PersistedLogStorageConfig {
+    return { ...this.logStorage };
+  }
+
+  public setLogPersistenceListener(
+    listener: ((entry: ConsoleLogRecordInput) => void) | null
+  ): void {
+    this.logPersistListener = listener;
+  }
+
   public hydrateLatencyHistory(points: LatencyPoint[]): void {
     this.latencyHistory = points.slice(-60);
     this.percentilesDirty = true;
+  }
+
+  public hydrateLogs(entries: ConsoleLogEntry[]): void {
+    if (entries.length === 0) return;
+    this.logs = entries.slice(-250);
+  }
+
+  public hydrateNodeLogs(nodeId: string, entries: ConsoleLogEntry[]): void {
+    if (entries.length === 0) return;
+    this.nodeLogs.set(nodeId, entries.slice(-250));
   }
 
   public addLog(level: ConsoleLogLevel, source: string, message: string): ConsoleLogEntry {
@@ -543,6 +573,17 @@ export class VelocityTelemetryEngine {
       message,
     };
     this.logs = [...this.logs, entry].slice(-250);
+    if (this.logPersistListener) {
+      this.logPersistListener({
+        id: entry.id,
+        targetId: '__proxy__',
+        targetType: 'proxy',
+        timestamp: entry.timestamp,
+        level: entry.level,
+        source: entry.source,
+        message: entry.message,
+      });
+    }
     return entry;
   }
 
@@ -755,6 +796,17 @@ export class VelocityTelemetryEngine {
     };
     const prev = this.nodeLogs.get(nodeId) ?? [];
     this.nodeLogs.set(nodeId, [...prev, entry].slice(-250));
+    if (this.logPersistListener) {
+      this.logPersistListener({
+        id: entry.id,
+        targetId: nodeId,
+        targetType: 'minecraft',
+        timestamp: entry.timestamp,
+        level: entry.level,
+        source: entry.source,
+        message: entry.message,
+      });
+    }
     return entry;
   }
 
@@ -868,6 +920,7 @@ export class VelocityTelemetryEngine {
       hasPrebuiltNodeJar: this.hasPrebuiltNodeJar,
       latestNodeBridgeVersion: this.latestNodeBridgeVersion,
       telemetryStorage: { ...this.telemetryStorage },
+      logStorage: { ...this.logStorage },
     };
   }
 

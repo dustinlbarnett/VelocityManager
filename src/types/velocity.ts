@@ -184,6 +184,31 @@ export interface SqliteStorageStats {
   newestTimestamp: number | null;
 }
 
+export type LogRetentionMode = 'size' | 'age' | 'count';
+
+export interface LogStorageConfig {
+  enabled: boolean;
+  mode: LogRetentionMode;
+  maxSizeMb: number;
+  maxAgeHours: number;
+  maxEntries: number;
+}
+
+export interface LogStorageStats extends LogStorageConfig {
+  logCount: number;
+  targetCount: number;
+  logSizeBytes: number;
+  dbSizeBytes: number;
+  oldestTimestamp: number | null;
+  newestTimestamp: number | null;
+}
+
+export interface LogHistoryQueryResponse {
+  targetId: string;
+  entries: ConsoleLogEntry[];
+  hasMore: boolean;
+}
+
 export interface LatencyHistoryQueryResponse {
   serverId: string;
   rangeMinutes: number;
@@ -226,6 +251,7 @@ export interface VelocityDashboardState {
     sqliteEnabled: boolean;
     retentionHours: number;
   };
+  logStorage: LogStorageConfig;
 }
 
 export interface VelocityUpdateStatus {

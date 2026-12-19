@@ -24,16 +24,43 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'ci.viaversion.com',
   'ci.codemc.io',
 ]);
+const ALLOWED_AVATAR_HOSTS = new Set([
+  'hangarcdn.papermc.io',
+  'hangar.papermc.io',
+  'cdn.modrinth.com',
+]);
+const ALLOWED_AVATAR_CONTENT_TYPES = new Set([
+  'image/webp',
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PLUGINS_DIR = path.resolve(DATA_DIR, 'plugins');
 const MANIFEST_PATH = path.resolve(DATA_DIR, 'plugins-manifest.json');
 const NODE_PLUGINS_DIR = path.resolve(DATA_DIR, 'node-plugins');
+const AVATAR_CACHE_DIR = path.resolve(DATA_DIR, 'avatars');
 const MAX_PLUGIN_JAR_BYTES = 64 * 1024 * 1024; // 64 MB safety cap (Geyser is ~48 MiB)
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB cap for plugin icons
 
 const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const HANGAR_READ_CACHE_TTL_MS = 60_000;
 const HANGAR_READ_CACHE_MAX_ENTRIES = 100;
+const AVATAR_MEMORY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const AVATAR_MEMORY_CACHE_MAX_ENTRIES = 200;
+
+interface AvatarCacheEntry {
+  expiresAt: number;
+  contentType: string;
+  data: Buffer;
+}
+
+const avatarMemoryCache = new Map<string, AvatarCacheEntry>();
+const avatarInFlight = new Map<string, Promise<{ contentType: string; data: Buffer }>>();
 
 export interface PluginStorageScope {
   nodeId?: string;
@@ -233,13 +260,248 @@ async function ensureDirs(pluginsDir = PLUGINS_DIR): Promise<void> {
   await fs.mkdir(pluginsDir, { recursive: true });
 }
 
+function normalizeAllowedAvatarRemoteUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (net.isIP(hostname) || !ALLOWED_AVATAR_HOSTS.has(hostname)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function toLocalAvatarUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/hangar/avatar?')) {
+    return trimmed;
+  }
+  const normalized = normalizeAllowedAvatarRemoteUrl(trimmed);
+  if (!normalized) return null;
+  return `/api/hangar/avatar?url=${encodeURIComponent(normalized)}`;
+}
+
+async function validateAvatarUrl(rawUrl: string): Promise<string> {
+  const normalized = normalizeAllowedAvatarRemoteUrl(rawUrl);
+  if (!normalized) {
+    throw new Error('Disallowed plugin avatar URL');
+  }
+  const hostname = new URL(normalized).hostname.toLowerCase();
+  const resolved = await dns.lookup(hostname, { all: true });
+  if (resolved.length === 0 || resolved.some((entry) => isBlockedIp(entry.address))) {
+    throw new Error(`Resolved avatar host ${hostname} is blocked by network policy`);
+  }
+  return normalized;
+}
+
+function getAvatarExtensionForMime(contentType: string): string {
+  switch (contentType) {
+    case 'image/webp':
+      return 'webp';
+    case 'image/png':
+      return 'png';
+    case 'image/jpeg':
+      return 'jpg';
+    case 'image/gif':
+      return 'gif';
+    case 'image/avif':
+      return 'avif';
+    default:
+      return 'ico';
+  }
+}
+
+function getAvatarMimeFromExtension(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case 'webp':
+      return 'image/webp';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'avif':
+      return 'image/avif';
+    default:
+      return 'image/x-icon';
+  }
+}
+
+function writeAvatarMemoryCache(key: string, contentType: string, data: Buffer): void {
+  if (avatarMemoryCache.size >= AVATAR_MEMORY_CACHE_MAX_ENTRIES) {
+    const oldestKey = avatarMemoryCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      avatarMemoryCache.delete(oldestKey);
+    }
+  }
+  avatarMemoryCache.set(key, {
+    expiresAt: Date.now() + AVATAR_MEMORY_CACHE_TTL_MS,
+    contentType,
+    data,
+  });
+}
+
+export async function fetchHangarAvatar(
+  rawUrl: string
+): Promise<{ contentType: string; data: Buffer }> {
+  const normalizedUrl = normalizeAllowedAvatarRemoteUrl(rawUrl);
+  if (!normalizedUrl) {
+    throw new Error('Disallowed plugin avatar URL');
+  }
+
+  const hash = crypto.createHash('sha256').update(normalizedUrl).digest('hex');
+  const memHit = avatarMemoryCache.get(hash);
+  if (memHit && Date.now() <= memHit.expiresAt) {
+    return { contentType: memHit.contentType, data: memHit.data };
+  }
+  if (memHit) {
+    avatarMemoryCache.delete(hash);
+  }
+
+  const existingPromise = avatarInFlight.get(hash);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const reqPromise = (async (): Promise<{ contentType: string; data: Buffer }> => {
+    await fs.mkdir(AVATAR_CACHE_DIR, { recursive: true });
+    const metaPath = path.resolve(AVATAR_CACHE_DIR, `${hash}.meta.json`);
+    if (metaPath.startsWith(AVATAR_CACHE_DIR + path.sep)) {
+      try {
+        const metaRaw = await fs.readFile(metaPath, 'utf8');
+        const meta = JSON.parse(metaRaw) as { ext?: string; contentType?: string };
+        const ext = typeof meta.ext === 'string' && /^[a-z0-9]{2,5}$/.test(meta.ext) ? meta.ext : '';
+        const contentType =
+          typeof meta.contentType === 'string' && ALLOWED_AVATAR_CONTENT_TYPES.has(meta.contentType)
+            ? meta.contentType
+            : ext
+            ? getAvatarMimeFromExtension(ext)
+            : '';
+        if (ext && contentType) {
+          const filePath = path.resolve(AVATAR_CACHE_DIR, `${hash}.${ext}`);
+          if (filePath.startsWith(AVATAR_CACHE_DIR + path.sep)) {
+            const diskData = await fs.readFile(filePath);
+            if (diskData.length > 0 && diskData.length <= MAX_AVATAR_BYTES) {
+              writeAvatarMemoryCache(hash, contentType, diskData);
+              return { contentType, data: diskData };
+            }
+          }
+        }
+      } catch {
+        // Cache miss on disk
+      }
+    }
+
+    let currentUrl = normalizedUrl;
+    let res: Response | null = null;
+    const maxRedirects = 4;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const validatedUrl = await validateAvatarUrl(currentUrl);
+      const attempt = await fetch(validatedUrl, {
+        headers: {
+          Accept: 'image/webp,image/png,image/jpeg,image/gif,image/avif,*/*;q=0.5',
+          'User-Agent': 'VelocityManager-Dashboard/1.0',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (attempt.status >= 300 && attempt.status < 400) {
+        const location = attempt.headers.get('location');
+        await attempt.body?.cancel().catch(() => undefined);
+        if (!location) {
+          throw new Error(`Avatar redirect (${attempt.status}) missing Location header`);
+        }
+        currentUrl = new URL(location, validatedUrl).toString();
+        continue;
+      }
+
+      res = attempt;
+      break;
+    }
+
+    if (!res) {
+      throw new Error('Too many redirects while fetching plugin avatar');
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Upstream avatar request failed (${res.status})`);
+    }
+
+    const rawContentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_AVATAR_CONTENT_TYPES.has(rawContentType)) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Unsupported avatar content type: ${rawContentType || 'unknown'}`);
+    }
+
+    const declaredLength = Number(res.headers.get('content-length') || '0');
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_AVATAR_BYTES) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error('Plugin avatar exceeds maximum size limit');
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new Error('Upstream avatar response had no body');
+    }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_AVATAR_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('Plugin avatar exceeds maximum size limit');
+      }
+      chunks.push(chunk);
+    }
+
+    const data = Buffer.concat(chunks, totalBytes);
+    if (data.length === 0) {
+      throw new Error('Upstream avatar response was empty');
+    }
+
+    const ext = getAvatarExtensionForMime(rawContentType);
+    const filePath = path.resolve(AVATAR_CACHE_DIR, `${hash}.${ext}`);
+    if (filePath.startsWith(AVATAR_CACHE_DIR + path.sep) && metaPath.startsWith(AVATAR_CACHE_DIR + path.sep)) {
+      await Promise.all([
+        fs.writeFile(filePath, data),
+        fs.writeFile(metaPath, JSON.stringify({ ext, contentType: rawContentType }), 'utf8'),
+      ]).catch(() => undefined);
+    }
+
+    writeAvatarMemoryCache(hash, rawContentType, data);
+    return { contentType: rawContentType, data };
+  })().finally(() => {
+    avatarInFlight.delete(hash);
+  });
+
+  avatarInFlight.set(hash, reqPromise);
+  return reqPromise;
+}
+
 async function readManifest(scope?: PluginStorageScope): Promise<InstalledPlugin[]> {
   const { pluginsDir, manifestPath } = resolveScopePaths(scope);
   await ensureDirs(pluginsDir);
   try {
     const raw = await fs.readFile(manifestPath, 'utf8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((entry: InstalledPlugin) => ({
+      ...entry,
+      avatarUrl: toLocalAvatarUrl(entry.avatarUrl),
+    }));
   } catch {
     return [];
   }
@@ -361,7 +623,7 @@ export async function searchHangarProjects(params: {
       recentDownloads: item.stats?.recentDownloads ?? 0,
       stars: item.stats?.stars ?? 0,
       lastUpdated: item.lastUpdated || new Date().toISOString(),
-      avatarUrl: item.avatarUrl || null,
+      avatarUrl: toLocalAvatarUrl(item.avatarUrl),
       supportedVelocityVersions: item.supportedPlatforms?.[platform] || [],
       tags: item.settings?.tags || [],
     }));
@@ -428,7 +690,7 @@ export async function getHangarProjectDetails(
     recentDownloads: item.stats?.recentDownloads ?? 0,
     stars: item.stats?.stars ?? 0,
     lastUpdated: item.lastUpdated || new Date().toISOString(),
-    avatarUrl: item.avatarUrl || null,
+    avatarUrl: toLocalAvatarUrl(item.avatarUrl),
     supportedVelocityVersions: item.supportedPlatforms?.[platform] || [],
     tags: item.settings?.tags || [],
   };
@@ -804,7 +1066,7 @@ export async function installHangarPlugin(
     enabled: existing ? existing.enabled : true,
     category: details.category,
     description: details.description,
-    avatarUrl: details.avatarUrl,
+    avatarUrl: toLocalAvatarUrl(details.avatarUrl),
     hangarUrl: `https://hangar.papermc.io/${encodeURIComponent(details.owner)}/${encodeURIComponent(
       details.slug
     )}`,
